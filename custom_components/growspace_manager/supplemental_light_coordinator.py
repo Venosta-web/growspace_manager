@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.const import STATE_OFF, STATE_ON
 from homeassistant.core import Event, EventStateChangedData, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers import entity_registry as er
 from homeassistant.helpers.event import (
     async_track_state_change_event,
     async_track_time_change,
@@ -15,6 +16,7 @@ from homeassistant.helpers.event import (
 import homeassistant.util.dt as dt_util
 
 from .actuator_driver import async_confirm_state, resolve_actuator_driver
+from .const import DOMAIN
 from .domain.light_schedule import resolve_photoperiod_hours
 from .domain.manual_override import Subsystem
 from .domain.supplemental_light_schedule import (
@@ -136,6 +138,13 @@ class SupplementalLightCoordinator:
         return start.hour * 60 + start.minute, duration
 
     def _ownership_problem(self, light: SupplementalLight) -> str | None:
+        entry = er.async_get(self.hass).async_get(light.entity_id)
+        if entry is not None and entry.platform == DOMAIN:
+            # The integration's own switches (automation, irrigation armed)
+            # are controls, not outputs: a window would toggle them daily.
+            return (
+                f"{light.entity_id} is a Growspace Manager control, not a light output."
+            )
         for space, role, entity in lighting_assignments(
             self.coordinator, self._growspace
         ):
@@ -318,7 +327,12 @@ class SupplementalLightCoordinator:
     def _validate_light(
         self, light: SupplementalLight, old: SupplementalLight | None
     ) -> None:
-        if problem := self._ownership_problem(light):
+        # Disabling an existing assignment only ever stops commands, so it
+        # stays possible for one that is no longer a valid output.
+        disabling = (
+            old is not None and not light.enabled and light.entity_id == old.entity_id
+        )
+        if not disabling and (problem := self._ownership_problem(light)):
             raise ValueError(problem)
         if any(
             item is not old and item.entity_id == light.entity_id
