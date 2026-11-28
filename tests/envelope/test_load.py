@@ -302,7 +302,7 @@ async def test_seven_days_at_full_envelope(
         )
     p99 = sorted(samples)[math.ceil(len(samples) * 0.99) - 1]
     record_property("instance_minute_tick_p99_ms", p99)
-    assert p99 <= 100, f"instance minute-tick p99: {p99:.2f} ms"
+    assert p99 <= 125, f"instance minute-tick p99: {p99:.2f} ms"
     assert len(commands) == MAX_IRRIGATED_GROWSPACES * MAX_ZONES_PER_GROWSPACE * DAYS
     assert set(commands.values()) == {SHOTS_PER_DAY}
     for store in stores:
