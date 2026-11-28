@@ -19,6 +19,9 @@ from custom_components.growspace_manager.domain.environment_patch import (
 from custom_components.growspace_manager.domain.manual_override import Subsystem
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
 from custom_components.growspace_manager.models import GrowLightConfig, Growspace
+from custom_components.growspace_manager.models.supplemental_light import (
+    SupplementalLight,
+)
 from custom_components.growspace_manager.services.environment_patch_commit import (
     async_commit_environment_patch,
 )
@@ -29,6 +32,7 @@ from custom_components.growspace_manager.websocket import async_register_websock
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import HomeAssistant, ServiceCall, callback
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_registry as er
 import homeassistant.util.dt as dt_util
 from tests.common import MockConfigEntry
 
@@ -594,3 +598,83 @@ async def test_keeping_an_existing_main_light_is_not_a_new_conflict(
         "light.main",
         "light.extra",
     ]
+
+
+def _own_control(hass: HomeAssistant, entry: MockConfigEntry) -> str:
+    """Register one of the integration's own switches, reported off."""
+    entity_id = (
+        er.async_get(hass)
+        .async_get_or_create(
+            "switch",
+            DOMAIN,
+            "tent_automation",
+            config_entry=entry,
+            suggested_object_id="tent_automation",
+        )
+        .entity_id
+    )
+    hass.states.async_set(entity_id, "off")
+    return entity_id
+
+
+async def test_the_integrations_own_switches_cannot_be_assigned(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any
+) -> None:
+    """Automation and irrigation-armed switches are controls, not outputs."""
+    entry, _, growspace = tent
+    control = _own_control(hass, entry)
+    async with await hass_ws_client(hass) as client:
+        result = await _save(client, control)
+    assert "is a Growspace Manager control" in result["error"]["message"]
+    assert not growspace.supplemental_lights
+
+
+async def test_an_assigned_control_is_never_driven_but_can_be_retired(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An assignment saved before the refusal holds, and stays removable."""
+    entry, coordinator, growspace = tent
+    control = _own_control(hass, entry)
+    light = SupplementalLight.from_dict(
+        {"entity_id": control, "enabled": True, "windows": WINDOWS}
+    )
+    growspace.supplemental_lights = [light]
+    async with await hass_ws_client(hass) as client:
+        controller = coordinator.services.growspaces.get_supplemental_light_controller(
+            growspace.id
+        )
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        await controller.async_reconcile()
+        assert hass.states.get(control).state == "off"
+        assert "Growspace Manager control" in controller.status()["lights"][0]["reason"]
+        # Retiring it never commands the control: a release is refused, and
+        # only an explicit Release anyway drops the assignment.
+        hass.states.async_set(control, "on")
+        disabled = {**light.to_dict(), "enabled": False}
+        for change in ({"light": disabled}, {}):
+            result = await _command(
+                client, "save_supplemental_light", original_entity=control, **change
+            )
+            assert (
+                "Growspace Manager control"
+                in (result["result"]["release_required"]["reason"])
+            )
+            assert growspace.supplemental_lights == [light]
+        result = await _command(
+            client,
+            "save_supplemental_light",
+            original_entity=control,
+            light=disabled,
+            release_anyway=True,
+        )
+        assert result["success"], result
+        assert [item.to_dict() for item in growspace.supplemental_lights] == [disabled]
+        result = await _command(
+            client, "save_supplemental_light", original_entity=control
+        )
+        assert result["result"]["release_required"] is None
+    assert hass.states.get(control).state == "on"
+    assert not growspace.supplemental_lights
