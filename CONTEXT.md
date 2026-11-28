@@ -454,7 +454,7 @@ _Avoid_: flow sensor (the retired `irrigation_flow_sensors`, which nothing read)
 The span over which a [[Flow Meter]] is read for one [[Delivery Attempt]]: from supply ON confirmed to OFF read back, plus a tail of up to 60 s for drain-down and late reports, cut short by the next attempt's ON command. A cumulative meter's deltas are summed within it, a decrease counting as a reset. A rate meter is integrated with each reading held until the next. See ADR-0064.
 
 **Metered Volume**
-The litres a [[Flow Meter]] measured for one [[Delivery Attempt]] over its [[Metering Window]] (`metered_l`). It is absent, never guessed, when the meter was stale or unavailable in the window. It raises that attempt's cap charge to `max(charged_l, metered_l)` in every confidence stage. It replaces the attempt's estimate in [[Aggregate Water Use]]. See ADR-0055 and ADR-0064.
+The litres a [[Flow Meter]] measured for one [[Delivery Attempt]] over its [[Metering Window]] (`metered_l`). It is absent, never guessed, when the meter was stale or unavailable in the window. Against the attempt's estimate it is **short**, **over** or **within** (`departure`), at a fixed ±15% with a 0.1 L floor. It raises that attempt's cap charge to `max(charged_l, metered_l)` in every confidence stage. It replaces the attempt's estimate in [[Aggregate Water Use]]. See ADR-0055 and ADR-0064.
 
 **Calibration Confidence**
 How far an [[Irrigation Zone]]'s estimated volumes can be believed. It is **Unverified**, **Verified** or **Disputed**.

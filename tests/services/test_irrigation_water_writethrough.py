@@ -199,10 +199,11 @@ async def test_completed_cycle_skips_write_in_tank_mode(
 async def test_flow_sensor_does_not_reopen_the_pump_estimate_in_tank_mode(
     make_coordinator, mock_hass: MagicMock, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A configured flow meter is never read, so the tank still measures (#853).
+    """A configured flow meter leaves the tank measuring (#853).
 
     Were it to switch Tank-Derived Water Mode off, the shot would be booked as
     a pump estimate and the figure would quietly become the less accurate one.
+    The meter now reads each shot (#903), but only onto its Delivery Attempt.
     """
     growspace = _pump_growspace(tank_mode=True)
     growspace.environment_config.flow_meters = [FlowMeter("sensor.flow", "supply")]
@@ -214,6 +215,8 @@ async def test_flow_sensor_does_not_reopen_the_pump_estimate_in_tank_mode(
     )
 
     await _run_cycle(coordinator, 30, freezer)
+    # The shot's Metering Window ends with its tail, or here.
+    coordinator.async_cancel_listeners()
 
     assert growspace.water_usage.daily_readings == []
     assert growspace.water_usage.total_liters == 0.0
