@@ -15,6 +15,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   The growspace store advances from v2.1 to v2.2. The unused
   `irrigation_flow_sensors` field is retired on load and its entries are logged,
   **never promoted**: add those instruments again as flow meters.
+- Flow meters are read: each delivered shot's meters are read over its
+  Metering Window, from supply ON confirmed to OFF read back plus a tail of up
+  to 60 s, cut short by the next shot's ON command. The attempt gains
+  `metered_l` (from the zone's meter when it has one, otherwise the supply's),
+  `supply_metered_l` beside a zone meter, the meter that read it, and
+  `departure: short | over | within` at a fixed ±15 % with a 0.1 L floor. A
+  meter with no usable reading leaves `metered_l` absent, with `meter_stale` or
+  `meter_unavailable`, and the attempt stays estimated. A reading above the
+  charge raises the daily cap's Dispensed Volume to it.
 
 - **Reopening a Finalized Grow Run**: an administrator can return a
   Finalized Run to Completed with `reopen_grow_run`, giving a reason. The

@@ -22,6 +22,8 @@ from custom_components.growspace_manager.delivery_attempt_store import (
 from custom_components.growspace_manager.domain.delivery_attempt import (
     AttemptTrigger,
     DeliveryAttempt,
+    MeterAbsence,
+    MeterEvidence,
     TriggerEvidence,
     ValveReadback,
 )
@@ -118,6 +120,14 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
         .confirmed_on(at + timedelta(seconds=1), DAY)
         .closed(off_commanded_at=at + timedelta(seconds=50))
         .read_back_off(at + timedelta(seconds=51))
+        # A zone meter that read more than the estimate, raising the charge,
+        # and the supply meter's own reading beside it (ADR-0064).
+        .metered(
+            MeterEvidence("sensor.zone_water_total", "cumulative_total", "L"),
+            0.74,
+            supply_meter=MeterEvidence("sensor.supply_flow", "rate", "L/min"),
+            supply_metered_l=0.79,
+        )
     )
     steering = replace(
         steering,
@@ -161,6 +171,13 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
             off_commanded_at=at + timedelta(seconds=20), abort_cause="emergency_stop"
         )
         .read_back_off(at + timedelta(seconds=21))
+        # A meter whose metadata no longer classifies reads nothing usable.
+        .metered(
+            MeterEvidence(
+                "sensor.zone_water_total", None, None, MeterAbsence.UNAVAILABLE
+            ),
+            None,
+        )
     )
     at = MIDNIGHT + timedelta(hours=15)
     interrupted = (
@@ -204,6 +221,15 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
         .confirmed_on(at, DAY)
         .closed(off_commanded_at=at + timedelta(seconds=38.4))
         .read_back_off(at + timedelta(seconds=39))
+        .metered(
+            MeterEvidence(
+                "sensor.zone_water_total",
+                "cumulative_total",
+                "L",
+                MeterAbsence.STALE,
+            ),
+            None,
+        )
     )
     return [drain, interrupted, aborted, not_delivered, suppressed, fallback, steering]
 
@@ -259,6 +285,15 @@ async def test_the_fixture_sets_every_field_somewhere(hass: HomeAssistant) -> No
         "interrupted",
     }
     assert {row["trigger"] for row in rows} == {t.value for t in AttemptTrigger}
+    assert {row["evidence"] for row in rows} == {"metered", "estimated", None}
+    assert {row["meter"]["absence"] for row in rows if row["meter"]} == {
+        None,
+        *(absence.value for absence in MeterAbsence),
+    }
+    assert {row["meter"]["kind"] for row in rows if row["meter"]} == {
+        "cumulative_total",
+        None,
+    }
 
 
 @pytest.mark.usefixtures("berlin")
@@ -279,6 +314,25 @@ async def test_the_day_is_read_oldest_first_with_its_local_bounds(
         "attempt-interrupted",
         "attempt-drain",
     ]
+
+
+@pytest.mark.usefixtures("berlin")
+async def test_a_metered_shot_carries_its_meters_and_raised_charge(
+    hass: HomeAssistant,
+) -> None:
+    wire = await _wire_form(hass)
+    (row,) = [
+        row for row in wire["attempts"] if row["attempt_id"] == "attempt-steering"
+    ]
+
+    assert row["evidence"] == "metered"
+    assert row["metered_l"] == 0.74
+    assert row["supply_metered_l"] == 0.79
+    assert row["meter"]["entity_id"] == "sensor.zone_water_total"
+    assert row["supply_meter"]["kind"] == "rate"
+    # 49 s at 12.5 ml/s is 0.6125 L estimated; 0.74 L is more than 0.1 L over.
+    assert row["departure"] == "over"
+    assert row["charged_l"] == 0.74
 
 
 @pytest.mark.usefixtures("berlin")

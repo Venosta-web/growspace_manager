@@ -390,6 +390,11 @@ class GrowspaceDeliveries:
         self._put(closed)
         self._delay_save()
 
+    def record_metered(self, metered: DeliveryAttempt) -> None:
+        """Replace a closed attempt with its metered evidence, saved in the next batch."""
+        self._put(metered)
+        self._delay_save()
+
     def set_calibration(self, calibration: TankPumpDisagreement) -> None:
         """Keep the calibration evidence, saved in the next batch when it moved."""
         if calibration == self.calibration:

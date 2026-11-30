@@ -91,6 +91,7 @@ from .domain.manual_override import (
     detected_override_reason,
     respond_to_on,
 )
+from .domain.metering_window import METERING_TAIL
 from .domain.pump_cycle import (
     CycleVerdict,
     SkipReason,
@@ -133,6 +134,7 @@ from .domain.water_aggregation import (
 )
 from .domain.zone_edit import probe_documents, resolve_zone
 from .exceptions import GrowspaceError
+from .flow_metering import AttemptMetering, start_metering
 from .irrigation_safety_store import IrrigationSafetyStore
 from .models import (
     Growspace,
@@ -258,6 +260,9 @@ class BaseIrrigationCoordinator:
         self._watched_outputs: tuple[str, ...] = ()
         self._cancel_pump_watch: Callable[[], None] | None = None
         self._cancel_override_listener: Callable[[], None] | None = None
+        # The last shot's Metering Window while its tail runs (ADR-0064): its
+        # meters are still read until the tail ends or the next ON command.
+        self._metering_tail: AttemptMetering | None = None
 
     def register_zone_runtime(self, runtime: BaseIrrigationCoordinator) -> None:
         """Attach a zone to this supply's arbitration and lifecycle."""
@@ -1696,6 +1701,11 @@ class BaseIrrigationCoordinator:
                 if not settling_task.done():
                     settling_task.cancel()
             self._supply._settling_tasks.clear()
+            if self._supply._metering_tail is not None:
+                # Nothing will read the meters after this; the window ends here.
+                self._supply._finish_metering(
+                    self._supply._metering_tail, next_on_commanded_at=utcnow()
+                )
         _LOGGER.debug(
             "Cancelled all irrigation listeners for growspace %s", self._growspace_id
         )
@@ -2326,6 +2336,85 @@ class BaseIrrigationCoordinator:
             zone_id=self._zone.id if event_type == "irrigation" else None,
         )
 
+    def _start_metering(self, attempt: DeliveryAttempt) -> AttemptMetering | None:
+        """Open an actuated shot's Metering Window, if any meter sees it.
+
+        A meter is evidence and never a gate (ADR-0055): nothing that goes
+        wrong reading one may stop the shot it reads.
+        """
+        try:
+            return start_metering(
+                self.hass, self.growspace.environment_config.flow_meters, attempt
+            )
+        except Exception:
+            _LOGGER.exception(
+                "Could not open the Metering Window of %s", attempt.attempt_id
+            )
+            return None
+
+    @callback
+    def _cut_metering_tail(self, at: datetime) -> None:
+        """End the last shot's Metering Window at this attempt's ON command."""
+        pending = self._supply._metering_tail
+        if pending is not None:
+            self._supply._finish_metering(pending, next_on_commanded_at=at)
+
+    def _begin_metering_tail(
+        self, metering: AttemptMetering, closed: DeliveryAttempt
+    ) -> None:
+        """Keep reading a closed shot's meters for the tail after OFF read back.
+
+        A shot whose OFF was never read back has no window to close, so it is
+        metered at once, and reads nothing usable.
+        """
+        supply = self._supply
+        if closed.off_confirmed_at is None:
+            supply._finish_metering(metering)
+            return
+        supply._metering_tail = metering
+
+        @callback
+        def tail_ended(_now: datetime) -> None:
+            metering.cancel_tail = None
+            supply._finish_metering(metering)
+
+        delay = closed.off_confirmed_at + METERING_TAIL - utcnow()
+        metering.cancel_tail = async_call_later(
+            self.hass, max(0.0, delay.total_seconds()), tail_ended
+        )
+
+    @callback
+    def _finish_metering(
+        self, metering: AttemptMetering, next_on_commanded_at: datetime | None = None
+    ) -> None:
+        """Close a Metering Window and meter its attempt with what was read.
+
+        The attempt's charge rises to what its meter read (ADR-0055 item 8),
+        so the caps it is derived into are recomputed.
+        """
+        if self._metering_tail is metering:
+            self._metering_tail = None
+        metering.stop()
+        current = next(
+            (
+                attempt
+                for attempt in self._deliveries.attempts
+                if attempt.attempt_id == metering.attempt_id
+            ),
+            None,
+        )
+        if current is None or current.meter is not None or current.is_open:
+            return
+        try:
+            metered = metering.metered(current, next_on_commanded_at)
+        except Exception:
+            # Evidence only: a reading that cannot be used leaves the shot
+            # estimated, and must not stop the cycle or the unload closing it.
+            _LOGGER.exception("Could not meter attempt %s", metering.attempt_id)
+            return
+        self._deliveries.record_metered(metered)
+        self._main_coordinator.async_update_listeners()
+
     def _suppress(
         self,
         event_type: str,
@@ -2478,6 +2567,7 @@ class BaseIrrigationCoordinator:
         # the pump confirms ON, which charges an irrigation one, and its close.
         attempt: DeliveryAttempt | None = None
         closed: DeliveryAttempt | None = None
+        metering: AttemptMetering | None = None
         cycle_finished = False
         abort_cause: AbortCause | None = None
         moisture_before = None
@@ -2629,6 +2719,9 @@ class BaseIrrigationCoordinator:
                         return
             failure_output = pump_entity
             command_dt = utcnow()
+            if event_type == "irrigation":
+                # The last shot's tail ends where this one's water begins.
+                self._cut_metering_tail(command_dt)
             attempt = attempt.commanded(command_dt)
             commanded = True
             self._supply._commanded_outputs.add(pump_entity)
@@ -2674,6 +2767,10 @@ class BaseIrrigationCoordinator:
             # disk before the cycle proceeds, so a restart mid-shot keeps it
             # counted.
             attempt = attempt.confirmed_on(start_dt, as_local(start_dt).date())
+            if event_type == "irrigation":
+                # Before anything awaits, so the reading in effect as the
+                # window opens is the one kept as its baseline.
+                metering = self._start_metering(attempt)
             try:
                 await self._supply._deliveries.async_charge(attempt)
             except DeliveryRecordUnreadable:
@@ -2838,12 +2935,15 @@ class BaseIrrigationCoordinator:
                 closed = replace(closed, valves=tuple(valve_records))
             if closed is not None:
                 # Recorded once OFF is read back, or known not to be.
-                self._supply._deliveries.close(
-                    closed.read_back_off(utcnow())
-                    if off_confirmed and closed.off_commanded_at is not None
-                    else closed
-                )
+                if off_confirmed and closed.off_commanded_at is not None:
+                    closed = closed.read_back_off(utcnow())
+                self._supply._deliveries.close(closed)
+                if metering is not None:
+                    self._begin_metering_tail(metering, closed)
+                    metering = None
                 await self._main_coordinator.async_project_water()
+            if metering is not None:
+                metering.stop()
             if start_dt is not None:
                 if cycle_finished:
                     self._record(

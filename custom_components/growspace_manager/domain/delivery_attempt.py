@@ -21,8 +21,13 @@ water may still have moved. One a stopped process left open is closed
 A drain is an attempt too, but it moves water out of the pots rather than into
 them, so it never charges: an actuated drain has no charge date and no volume.
 
+A delivered shot whose supply or zone has a flow meter is **metered** once its
+Metering Window closes (ADR-0064): it gains ``metered_l`` and the meter that
+read it, or the reason that meter read nothing usable. A meter can only raise
+the charge, never lower it, and is never a gate.
+
 This module holds the records and the arithmetic, and is free of Home
-Assistant. Metered evidence is the rest of ADR-0055 and is not recorded yet.
+Assistant.
 """
 
 from __future__ import annotations
@@ -32,7 +37,7 @@ from dataclasses import dataclass, field, replace
 from datetime import date, datetime, timedelta
 from enum import StrEnum
 import math
-from typing import Any
+from typing import Any, Literal
 
 #: How long raw attempts are kept (ADR-0055).
 RETENTION = timedelta(days=7)
@@ -40,6 +45,11 @@ RETENTION = timedelta(days=7)
 #: The fault a growspace is held under while its Delivery Attempts cannot be
 #: read or written.
 DELIVERY_RECORD_UNREADABLE = "delivery_record_unreadable"
+
+#: Short or over: further than this fraction of ``estimated_l`` from it, and
+#: further than the floor in litres, so tiny shots are never flagged (ADR-0064).
+SHORT_OVER_TOLERANCE = 0.15
+SHORT_OVER_FLOOR_L = 0.1
 
 #: The hard row limit. Only rows not charged today are evicted for it, because
 #: the caps are derived from today's.
@@ -72,6 +82,108 @@ class AttemptOutcome(StrEnum):
     COMPLETED = "completed"
     ABORTED = "aborted"
     INTERRUPTED = "interrupted"
+
+
+class MeterAbsence(StrEnum):
+    """Why an attempt carries no metered litres from a meter that sees it."""
+
+    STALE = "meter_stale"
+    UNAVAILABLE = "meter_unavailable"
+
+
+MeterKind = Literal["cumulative_total", "rate"]
+_METER_KINDS = ("cumulative_total", "rate")
+
+
+@dataclass(frozen=True, slots=True)
+class MeterEvidence:
+    """The meter that read an attempt, as Home Assistant described it then.
+
+    ``kind`` and ``unit`` are ``None`` only for a meter that could not be
+    classified when the window opened, which is always ``meter_unavailable``.
+    ``absence`` is set exactly when the meter gave no litres.
+    """
+
+    entity_id: str
+    kind: MeterKind | None
+    unit: str | None
+    absence: MeterAbsence | None = None
+
+    def __post_init__(self) -> None:
+        """Refuse evidence that does not say what read the attempt."""
+        if not isinstance(self.entity_id, str) or not self.entity_id.startswith(
+            "sensor."
+        ):
+            raise ValueError("meter evidence names no sensor")
+        unclassified = self.kind is None and self.unit is None
+        if unclassified:
+            if self.absence is not MeterAbsence.UNAVAILABLE:
+                raise ValueError(
+                    "meter evidence without a kind is only ever unavailable"
+                )
+        elif self.kind not in _METER_KINDS or not (
+            isinstance(self.unit, str) and self.unit
+        ):
+            raise ValueError("meter evidence has an invalid kind or unit")
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return the durable wire form."""
+        return {
+            "entity_id": self.entity_id,
+            "kind": self.kind,
+            "unit": self.unit,
+            "absence": self.absence.value if self.absence else None,
+        }
+
+    @classmethod
+    def from_dict(cls, value: Any) -> MeterEvidence:
+        """Refuse meter evidence that is not the shape it was written in."""
+        if not isinstance(value, dict) or set(value) != {
+            "entity_id",
+            "kind",
+            "unit",
+            "absence",
+        }:
+            raise ValueError("meter evidence is not an object of its four fields")
+        absence = value["absence"]
+        try:
+            parsed = None if absence is None else MeterAbsence(absence)
+        except ValueError as err:
+            raise ValueError("meter evidence has an unknown absence") from err
+        return cls(value["entity_id"], value["kind"], value["unit"], parsed)
+
+
+Departure = Literal["short", "over", "within"]
+
+
+def departure(estimated_l: float | None, metered_l: float | None) -> Departure | None:
+    """Whether a metered attempt came in short of, over, or within its estimate.
+
+    The tolerance is a fixed ±15 % of ``estimated_l`` with a 0.1 L floor, so
+    tiny shots and line-fill transients are never flagged (ADR-0064 item 4).
+    """
+    if estimated_l is None or metered_l is None:
+        return None
+    tolerance = max(SHORT_OVER_TOLERANCE * estimated_l, SHORT_OVER_FLOOR_L)
+    if metered_l < estimated_l - tolerance:
+        return "short"
+    if metered_l > estimated_l + tolerance:
+        return "over"
+    return "within"
+
+
+def _check_metered(meter: MeterEvidence | None, liters: float | None) -> None:
+    """A meter gives litres or names its absence, never both or neither."""
+    if meter is None:
+        if liters is not None:
+            raise ValueError("metered litres without a meter")
+        return
+    if liters is None:
+        if meter.absence is None:
+            raise ValueError("a meter gives litres or an absence, not neither")
+        return
+    if meter.absence is not None or not _is_amount(liters):
+        raise ValueError("a meter gives litres or an absence, not both")
 
 
 @dataclass(frozen=True, slots=True)
@@ -260,6 +372,10 @@ class DeliveryAttempt:
     valves: tuple[ValveReadback, ...] = ()
     due_at: datetime | None = None
     zone_id: str | None = "default"
+    metered_l: float | None = None
+    meter: MeterEvidence | None = None
+    supply_metered_l: float | None = None
+    supply_meter: MeterEvidence | None = None
 
     @classmethod
     def requested(
@@ -329,6 +445,20 @@ class DeliveryAttempt:
     def is_actuated(self) -> bool:
         """Whether its pump confirmed ON, which is what charges it."""
         return self.on_confirmed_at is not None
+
+    @property
+    def evidence(self) -> Literal["metered", "estimated"] | None:
+        """What the delivered volume rests on: a meter, the ON time, or nothing."""
+        if self.metered_l is not None:
+            return "metered"
+        if self.estimated_l is not None:
+            return "estimated"
+        return None
+
+    @property
+    def departure(self) -> Departure | None:
+        """Short, over or within its estimate; see :func:`departure`."""
+        return departure(self.estimated_l, self.metered_l)
 
     @property
     def off_confirmed(self) -> bool:
@@ -526,6 +656,48 @@ class DeliveryAttempt:
         """Record that the closed attempt's pump was read back OFF."""
         return replace(self, off_confirmed_at=at)
 
+    def metered(
+        self,
+        meter: MeterEvidence,
+        metered_l: float | None,
+        *,
+        supply_meter: MeterEvidence | None = None,
+        supply_metered_l: float | None = None,
+    ) -> DeliveryAttempt:
+        """Record what its meters read once the Metering Window closed.
+
+        ``meter`` gives ``metered_l``: the zone's meter when it has one,
+        otherwise the supply's. ``supply_meter`` is the supply's, kept beside
+        a zone meter's reading. A reading raises the charge to
+        ``max(charged_l, metered_l)``, unbounded and whatever else is known,
+        and never lowers it (ADR-0055 item 8, ADR-0064 item 5); the supply
+        reading beside it raises nothing.
+        """
+        self._require_meterable()
+        if self.meter is not None:
+            raise ValueError("an attempt is metered once")
+        _check_metered(meter, metered_l)
+        if supply_meter is None and supply_metered_l is not None:
+            raise ValueError("supply litres without a supply meter")
+        _check_metered(supply_meter, supply_metered_l)
+        return replace(
+            self,
+            metered_l=metered_l,
+            meter=meter,
+            supply_metered_l=supply_metered_l,
+            supply_meter=supply_meter,
+            charged_l=max(self.charged_l, metered_l or 0.0),
+        )
+
+    def _require_meterable(self) -> None:
+        if (
+            self.outcome is None
+            or self.outcome not in (AttemptOutcome.COMPLETED, AttemptOutcome.ABORTED)
+            or not self.is_actuated
+            or not self.charges
+        ):
+            raise ValueError("only a delivered shot is metered")
+
     def _require(self, state: AttemptState) -> None:
         if self.state is not state:
             raise ValueError(f"attempt is {self.state.value}, not {state.value}")
@@ -554,7 +726,12 @@ class DeliveryAttempt:
             "abort_cause": self.abort_cause,
             "charged_l": self.charged_l,
             "estimated_l": self.estimated_l,
-            "evidence": "estimated" if self.estimated_l is not None else None,
+            "evidence": self.evidence,
+            "metered_l": self.metered_l,
+            "meter": self.meter.as_dict() if self.meter else None,
+            "supply_metered_l": self.supply_metered_l,
+            "supply_meter": self.supply_meter.as_dict() if self.supply_meter else None,
+            "departure": self.departure,
             "not_delivered_window": _window(self.not_delivered_window),
             "suppressed_count": self.suppressed_count,
             "last_requested_at": _iso(self.last_requested_at),
@@ -587,6 +764,15 @@ class DeliveryAttempt:
         estimated = value.get("estimated_l")
         if estimated is not None and not _is_amount(estimated):
             raise ValueError("delivery attempt has an invalid estimate")
+        metered = {key: value.get(key) for key in ("metered_l", "supply_metered_l")}
+        if any(
+            amount is not None and not _is_amount(amount) for amount in metered.values()
+        ):
+            raise ValueError("delivery attempt has invalid metered litres")
+        meters = {
+            key: None if value.get(key) is None else MeterEvidence.from_dict(value[key])
+            for key in ("meter", "supply_meter")
+        }
         for key in ("reason", "abort_cause"):
             if value.get(key) is not None and not isinstance(value[key], str):
                 raise ValueError(f"delivery attempt has an invalid {key}")
@@ -636,6 +822,10 @@ class DeliveryAttempt:
             last_requested_at=_optional_aware(value.get("last_requested_at")),
             ended_at=_optional_aware(value.get("ended_at")),
             valves=valves,
+            metered_l=_optional_number(metered["metered_l"]),
+            meter=meters["meter"],
+            supply_metered_l=_optional_number(metered["supply_metered_l"]),
+            supply_meter=meters["supply_meter"],
         )
         attempt._check_whole(value.get("state"))
         return attempt
@@ -670,6 +860,21 @@ class DeliveryAttempt:
             raise ValueError("an undelivered attempt was never commanded")
         if (self.outcome is AttemptOutcome.INTERRUPTED) != (self.ended_at is not None):
             raise ValueError("delivery attempt has an end time out of place")
+        self._check_metering()
+
+    def _check_metering(self) -> None:
+        """Refuse metered evidence out of place, or a charge below the reading."""
+        _check_metered(self.meter, self.metered_l)
+        if self.supply_meter is None and self.supply_metered_l is not None:
+            raise ValueError("supply litres without a supply meter")
+        _check_metered(self.supply_meter, self.supply_metered_l)
+        if self.meter is None:
+            if self.supply_meter is not None:
+                raise ValueError("a supply meter beside no meter of the attempt's own")
+            return
+        self._require_meterable()
+        if self.metered_l is not None and self.charged_l < self.metered_l:
+            raise ValueError("delivery attempt is charged less than it was metered")
 
 
 def dispensed_volume(attempts: Iterable[DeliveryAttempt], day: date) -> DispensedVolume:
