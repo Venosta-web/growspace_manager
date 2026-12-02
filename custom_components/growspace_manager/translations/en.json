@@ -732,13 +732,54 @@
         },
         "abort": {
           "proposal_stale": "The pump flow rate has changed since this was proposed, so the proposal no longer applies. If the tank and the pump still disagree at the new rate, a new proposal follows.",
-          "growspace_missing": "This growspace no longer exists, so there is nothing to correct."
+          "growspace_missing": "This growspace no longer exists, so there is nothing to correct.",
+          "zone_missing": "This irrigation zone no longer exists, so there is nothing to correct."
+        }
+      }
+    },
+    "calibration_proposal_meter": {
+      "title": "The pump flow rate for {growspace} looks wrong",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Correct the pump flow rate for {growspace}",
+            "description": "Over the last {evidence_count} metered shots, the flow meter {entity} read a median {median_ratio} times what the growspace should have received at its configured flow rate. That is outside the ±15% a meter and the estimate may differ by, so the estimated volumes cannot be believed. If the flow rate is the cause, the pump really delivers about **{proposed} ml/s** into this growspace, not the configured **{configured} ml/s**.\n\nA partly blocked emitter, a leak between the meter and the emitters, or a meter that reads wrong look the same. The flow rate decides how long every volume-sized shot runs and how much water the daily cap counts.\n\nSubmit to set the pump flow rate to {proposed} ml/s. To keep the current rate, choose Ignore instead; it stays ignored until the meter agrees with the estimate again."
+          }
+        },
+        "abort": {
+          "proposal_stale": "The pump flow rate has changed since this was proposed, so the proposal no longer applies. If the meter still disagrees at the new rate, a new proposal follows once it has read enough shots.",
+          "growspace_missing": "This growspace no longer exists, so there is nothing to correct.",
+          "zone_missing": "This irrigation zone no longer exists, so there is nothing to correct."
+        }
+      }
+    },
+    "calibration_proposal_meter_zone": {
+      "title": "The pump flow rate for zone {zone} of {growspace} looks wrong",
+      "fix_flow": {
+        "step": {
+          "confirm": {
+            "title": "Correct the pump flow rate for zone {zone} of {growspace}",
+            "description": "Over its last {evidence_count} metered shots, the flow meter {entity} read a median {median_ratio} times what zone {zone} should have received at its configured flow rate. That is outside the ±15% a meter and the estimate may differ by, so the zone's estimated volumes cannot be believed. If the flow rate is the cause, the pump really delivers about **{proposed} ml/s** into this zone, not the configured **{configured} ml/s**.\n\nA partly blocked emitter, a leak between the meter and the emitters, or a meter that reads wrong look the same. The flow rate decides how long every volume-sized shot runs and how much water the daily cap counts.\n\nSubmit to set the zone's pump flow rate to {proposed} ml/s. To keep the current rate, choose Ignore instead; it stays ignored until the meter agrees with the estimate again."
+          }
+        },
+        "abort": {
+          "proposal_stale": "The zone's pump flow rate has changed since this was proposed, so the proposal no longer applies. If the meter still disagrees at the new rate, a new proposal follows once it has read enough shots.",
+          "growspace_missing": "This growspace no longer exists, so there is nothing to correct.",
+          "zone_missing": "This irrigation zone no longer exists, so there is nothing to correct."
         }
       }
     },
     "calibration_unit_suspect": {
       "title": "A declared unit for {growspace} looks wrong",
       "description": "On {evidence_count} days when the tank and the pump disagreed, the tank {entity} dropped a median {median_ratio} times what the pump delivered at its configured flow rate of {configured} ml/s. That is within 5% of {factor}, the factor between {units}, so a unit is declared wrong somewhere; the flow rate is not the likely cause, and no corrected rate is offered, because applying one would rescale every shot by that factor.\n\nCheck the unit {entity} reports in, that the tank volume entered for it is in litres, and that the pump flow rate is in millilitres per second. This goes away once the tank and the pump agree again."
+    },
+    "calibration_unit_suspect_meter": {
+      "title": "The flow meter for {growspace} may declare the wrong unit",
+      "description": "Over the last {evidence_count} metered shots, the flow meter {entity} read a median {median_ratio} times what the growspace should have received at its configured flow rate of {configured} ml/s. That is within 5% of {factor}, the factor between {units}, so the meter's declared unit is the likely cause, not the flow rate; no corrected rate is offered, because applying one would rescale every shot by that factor.\n\nCheck the unit_of_measurement {entity} declares, and fix it with a template or utility_meter sensor, or customize. This goes away once the meter agrees with the estimate again."
+    },
+    "calibration_unit_suspect_meter_zone": {
+      "title": "The flow meter for zone {zone} of {growspace} may declare the wrong unit",
+      "description": "Over its last {evidence_count} metered shots, the flow meter {entity} read a median {median_ratio} times what zone {zone} should have received at its configured flow rate of {configured} ml/s. That is within 5% of {factor}, the factor between {units}, so the meter's declared unit is the likely cause, not the flow rate; no corrected rate is offered, because applying one would rescale every shot by that factor.\n\nCheck the unit_of_measurement {entity} declares, and fix it with a template or utility_meter sensor, or customize. This goes away once the meter agrees with the estimate again."
     },
     "irrigated_growspaces_envelope": {
       "title": "Irrigation is outside the tested scale envelope",

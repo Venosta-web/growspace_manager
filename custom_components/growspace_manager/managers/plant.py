@@ -1668,12 +1668,8 @@ class PlantManager(BaseService):
             phi_date = phi_datetime.date() if phi_datetime else None
             if phi_date and today < phi_date:
                 days_remaining = (phi_date - today).days
-                from custom_components.growspace_manager.const import (  # noqa: PLC0415
-                    DOMAIN,
-                )
-                from homeassistant.exceptions import (  # noqa: PLC0415
-                    ServiceValidationError,
-                )
+                from custom_components.growspace_manager.const import DOMAIN  # noqa: PLC0415
+                from homeassistant.exceptions import ServiceValidationError  # noqa: PLC0415
 
                 raise ServiceValidationError(
                     translation_domain=DOMAIN,

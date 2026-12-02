@@ -43,7 +43,23 @@
       "message": "The tank dropped 12.4 L yesterday; the pump delivered 8.1 L (35% less). A flow rate set too low, a leak, or water drawn from the tank can cause this.",
       "raised_on": "2026-08-10",
       "state": "raised"
-    }
+    },
+    "zones": [
+      {
+        "evidence_count": 5,
+        "median_ratio": 1.02,
+        "meter": "sensor.contract_zone_flow",
+        "stage": "verified",
+        "zone_id": "default"
+      },
+      {
+        "evidence_count": 6,
+        "median_ratio": 1.3,
+        "meter": "sensor.contract_irrigation_flow",
+        "stage": "disputed",
+        "zone_id": "north"
+      }
+    ]
   },
   "capabilities": {
     "atomic_plant_layout": true
@@ -1189,7 +1205,7 @@
           "pause_on_low_tank": true,
           "phase_changed_at": null,
           "program_auto_advance": true,
-          "pump_flow_rate_ml_per_sec": 0.0,
+          "pump_flow_rate_ml_per_sec": 20.0,
           "sensor_alert_delay_minutes": 15,
           "sensor_stale_after_minutes": 30,
           "skip_during_dark": true,

@@ -4,14 +4,22 @@
       "abort_cause": null,
       "attempt_id": "attempt-steering",
       "charge_date": "2026-09-28",
-      "charged_l": 0.6125,
+      "charged_l": 0.74,
+      "departure": "over",
       "due_at": "2026-09-28T05:55:00+00:00",
       "ended_at": null,
       "estimated_l": 0.6125,
-      "evidence": "estimated",
+      "evidence": "metered",
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": {
+        "absence": null,
+        "entity_id": "sensor.zone_water_total",
+        "kind": "cumulative_total",
+        "unit": "L"
+      },
+      "metered_l": 0.74,
       "not_delivered_window": null,
       "off_commanded_at": "2026-09-28T06:00:50+00:00",
       "off_confirmed_at": "2026-09-28T06:00:51+00:00",
@@ -23,6 +31,13 @@
       "reason": null,
       "requested_at": "2026-09-28T06:00:00+00:00",
       "state": "closed",
+      "supply_meter": {
+        "absence": null,
+        "entity_id": "sensor.supply_flow",
+        "kind": "rate",
+        "unit": "L/min"
+      },
+      "supply_metered_l": 0.79,
       "suppressed_count": 0,
       "trigger": "steering",
       "trigger_evidence": {
@@ -48,6 +63,7 @@
       "attempt_id": "attempt-fallback",
       "charge_date": "2026-09-28",
       "charged_l": 0.48,
+      "departure": null,
       "due_at": "2026-09-28T06:55:00+00:00",
       "ended_at": null,
       "estimated_l": 0.48,
@@ -55,6 +71,13 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": {
+        "absence": "meter_stale",
+        "entity_id": "sensor.zone_water_total",
+        "kind": "cumulative_total",
+        "unit": "L"
+      },
+      "metered_l": null,
       "not_delivered_window": null,
       "off_commanded_at": "2026-09-28T07:00:38.400000+00:00",
       "off_confirmed_at": "2026-09-28T07:00:39+00:00",
@@ -66,13 +89,23 @@
       "reason": null,
       "requested_at": "2026-09-28T07:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 0,
       "trigger": "fallback",
       "trigger_evidence": {
         "reference_attempt_id": "reference-shot",
         "reference_day": "2026-09-27"
       },
-      "valves": [],
+      "valves": [
+        {
+          "off_commanded_at": "2026-09-28T07:00:38.400000+00:00",
+          "off_confirmed_at": "2026-09-28T07:00:39+00:00",
+          "on_commanded_at": "2026-09-28T07:00:00+00:00",
+          "on_confirmed_at": "2026-09-28T07:00:00.100000+00:00",
+          "output": "switch.zone_valve"
+        }
+      ],
       "zone_id": "default"
     },
     {
@@ -80,6 +113,7 @@
       "attempt_id": "attempt-suppressed",
       "charge_date": null,
       "charged_l": 0.0,
+      "departure": null,
       "due_at": "2026-09-28T07:55:00+00:00",
       "ended_at": null,
       "estimated_l": null,
@@ -87,6 +121,8 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": "2026-09-28T10:00:00+00:00",
+      "meter": null,
+      "metered_l": null,
       "not_delivered_window": null,
       "off_commanded_at": null,
       "off_confirmed_at": null,
@@ -98,6 +134,8 @@
       "reason": "cap_cycles",
       "requested_at": "2026-09-28T08:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 3,
       "trigger": "schedule",
       "trigger_evidence": {
@@ -111,6 +149,7 @@
       "attempt_id": "attempt-manual",
       "charge_date": null,
       "charged_l": 0.0,
+      "departure": null,
       "due_at": "2026-09-28T10:55:00+00:00",
       "ended_at": null,
       "estimated_l": null,
@@ -118,6 +157,8 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": null,
+      "metered_l": null,
       "not_delivered_window": {
         "end": "2026-09-28T11:00:11+00:00",
         "start": "2026-09-28T11:00:00.100000+00:00"
@@ -132,6 +173,8 @@
       "reason": "on_unconfirmed",
       "requested_at": "2026-09-28T11:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 0,
       "trigger": "manual",
       "trigger_evidence": {
@@ -145,6 +188,7 @@
       "attempt_id": "attempt-aborted",
       "charge_date": "2026-09-28",
       "charged_l": 0.75,
+      "departure": null,
       "due_at": "2026-09-28T11:55:00+00:00",
       "ended_at": null,
       "estimated_l": 0.2375,
@@ -152,6 +196,13 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": {
+        "absence": "meter_unavailable",
+        "entity_id": "sensor.zone_water_total",
+        "kind": null,
+        "unit": null
+      },
+      "metered_l": null,
       "not_delivered_window": null,
       "off_commanded_at": "2026-09-28T12:00:20+00:00",
       "off_confirmed_at": "2026-09-28T12:00:21+00:00",
@@ -163,12 +214,22 @@
       "reason": null,
       "requested_at": "2026-09-28T12:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 0,
       "trigger": "schedule",
       "trigger_evidence": {
         "slot": "14:00:00"
       },
-      "valves": [],
+      "valves": [
+        {
+          "off_commanded_at": "2026-09-28T12:00:20+00:00",
+          "off_confirmed_at": "2026-09-28T12:00:21+00:00",
+          "on_commanded_at": "2026-09-28T12:00:00+00:00",
+          "on_confirmed_at": "2026-09-28T12:00:00.100000+00:00",
+          "output": "switch.zone_valve"
+        }
+      ],
       "zone_id": "default"
     },
     {
@@ -176,6 +237,7 @@
       "attempt_id": "attempt-interrupted",
       "charge_date": "2026-09-28",
       "charged_l": 0.75,
+      "departure": null,
       "due_at": "2026-09-28T12:55:00+00:00",
       "ended_at": "2026-09-28T13:01:01+00:00",
       "estimated_l": 0.75,
@@ -183,6 +245,8 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": null,
+      "metered_l": null,
       "not_delivered_window": null,
       "off_commanded_at": "2026-09-28T13:05:00+00:00",
       "off_confirmed_at": "2026-09-28T13:05:01+00:00",
@@ -194,6 +258,8 @@
       "reason": null,
       "requested_at": "2026-09-28T13:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 0,
       "trigger": "schedule",
       "trigger_evidence": {
@@ -207,6 +273,7 @@
       "attempt_id": "attempt-drain",
       "charge_date": null,
       "charged_l": 0.0,
+      "departure": null,
       "due_at": null,
       "ended_at": null,
       "estimated_l": null,
@@ -214,6 +281,8 @@
       "flow_rate_ml_per_sec": 12.5,
       "growspace_id": "gs-contract",
       "last_requested_at": null,
+      "meter": null,
+      "metered_l": null,
       "not_delivered_window": null,
       "off_commanded_at": "2026-09-28T14:00:31+00:00",
       "off_confirmed_at": "2026-09-28T14:00:32+00:00",
@@ -225,6 +294,8 @@
       "reason": null,
       "requested_at": "2026-09-28T14:00:00+00:00",
       "state": "closed",
+      "supply_meter": null,
+      "supply_metered_l": null,
       "suppressed_count": 0,
       "trigger": "drain",
       "trigger_evidence": {
@@ -234,6 +305,17 @@
       "zone_id": null
     }
   ],
+  "calibration": {
+    "zones": [
+      {
+        "evidence_count": 1,
+        "median_ratio": 1.208,
+        "meter": "sensor.zone_water_total",
+        "stage": "unverified",
+        "zone_id": "default"
+      }
+    ]
+  },
   "date": "2026-09-28",
   "ends_at": "2026-09-29T00:00:00+02:00",
   "growspace_id": "gs-contract",

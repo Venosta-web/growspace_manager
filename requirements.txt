@@ -20,7 +20,7 @@
 # Home Assistant Core (Minimal)
 # Kept in lockstep with pytest-homeassistant-custom-component, which pins this exact
 # homeassistant version; bumping one requires bumping the other.
-homeassistant==2026.9.3
+homeassistant==2026.10.4
 aiosqlite==0.22.1
 Pillow
 python-dateutil==2.9.0.post0
@@ -30,7 +30,7 @@ voluptuous
 # manifest.json ships these as ranges (mashumaro>=3.10, beautifulsoup4>=4.12.0);
 # the pins here fix what CI tests against, they do not narrow what users get.
 fpdf2==2.9.0
-mashumaro==3.22
+mashumaro==3.23
 beautifulsoup4==4.15.0
 
 # Test Dependencies
@@ -38,12 +38,12 @@ beautifulsoup4==4.15.0
 # Its version comes from HA's package_constraints.txt.
 gazetteer-matcher
 aiodhcpwatcher
-pycares==5.2.1
+pycares
 coverage
 pydantic
 pipdeptree
 pytest-asyncio
-pytest-homeassistant-custom-component==0.13.366
+pytest-homeassistant-custom-component==0.13.375
 pytest-cov
 pytest
 PyTurboJPEG
@@ -56,8 +56,8 @@ syrupy>=5.0.0
 
 # Local dev and CI lint tooling. The lint workflow reads these pins directly;
 # its check_lint_tool_pins step verifies the pre-commit Ruff/yamllint revisions.
-ruff==0.16.9
-mypy==2.3.1
-pre-commit==4.6.2
+ruff==0.17.6
+mypy==2.4.1
+pre-commit==4.7.0
 yamllint==1.38.0
 codespell==2.4.3

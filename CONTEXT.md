@@ -353,6 +353,12 @@ _Avoid_: days in stage, stage days
 **Photoperiod Flip**
 The calendar day on which a Plant transitions from vegetative to flower stage — specifically, the day `flower_start == today`. The grower must change the light schedule to 12 hours on this day. When `IrrigationStrategy.auto_light_tracking` is enabled on the growspace, the integration will auto-adapt the light schedule from sensor data; otherwise the grower must update it manually. A notification is sent once per day per growspace when any plant's Photoperiod Flip day arrives.
 
+**Supplemental Light**
+An output assigned to one growspace to provide additional light during its configured [[Supplemental Light Window]]s.
+
+**Supplemental Light Window**
+A recurring interval whose start and end are each a signed number of minutes from planned main lights-on or lights-off in the same cycle. One Supplemental Light can have several windows in a cycle.
+
 **HarvestMetrics**
 Final-outcome snapshot values recorded at the point of harvest: `wet_weight`, `dry_weight`, `trim_weight`, `thc_percentage`, `cbd_percentage`, `terpene_profile`. These are single snapshots, not time-series. Do not add in-progress drying observations here.
 
@@ -448,7 +454,7 @@ _Avoid_: flow sensor (the retired `irrigation_flow_sensors`, which nothing read)
 The span over which a [[Flow Meter]] is read for one [[Delivery Attempt]]: from supply ON confirmed to OFF read back, plus a tail of up to 60 s for drain-down and late reports, cut short by the next attempt's ON command. A cumulative meter's deltas are summed within it, a decrease counting as a reset. A rate meter is integrated with each reading held until the next. See ADR-0064.
 
 **Metered Volume**
-The litres a [[Flow Meter]] measured for one [[Delivery Attempt]] over its [[Metering Window]] (`metered_l`). It is absent, never guessed, when the meter was stale or unavailable in the window. It raises that attempt's cap charge to `max(charged_l, metered_l)` in every confidence stage. It replaces the attempt's estimate in [[Aggregate Water Use]]. See ADR-0055 and ADR-0064.
+The litres a [[Flow Meter]] measured for one [[Delivery Attempt]] over its [[Metering Window]] (`metered_l`). It is absent, never guessed, when the meter was stale or unavailable in the window. Against the attempt's estimate it is **short**, **over** or **within** (`departure`), at a fixed ±15% with a 0.1 L floor. It raises that attempt's cap charge to `max(charged_l, metered_l)` in every confidence stage. It replaces the attempt's estimate in [[Aggregate Water Use]]. See ADR-0055 and ADR-0064.
 
 **Calibration Confidence**
 How far an [[Irrigation Zone]]'s estimated volumes can be believed. It is **Unverified**, **Verified** or **Disputed**.
@@ -457,7 +463,7 @@ How far an [[Irrigation Zone]]'s estimated volumes can be believed. It is **Unve
 - It is Verified when at least 5 of those have a median ratio within ±15%, and Disputed when at least 5 have one outside it.
 - It is Unverified otherwise. That is the actuator-confirmed baseline, and every zone without a meter stays there.
 - It is derived from the 7-day attempt store, not stored, so it decays when metered evidence stops.
-- A change to the zone's flow rate, valves or meter resets it.
+- A change to the zone's flow rate, valves or meter resets it. The reset is read off the attempts too: only those delivered since the newest one sized at another rate, through other valves, or read by another meter or by none count.
 - The tank never moves it.
 
 See ADR-0064.
@@ -488,7 +494,7 @@ The four phases of the crop-steering loop, derived each minute from the current 
 The `IrrigationStrategy.skip_p2_after_p1` opt-in (default off) that sends a completed P1 straight to P3, so P2 never runs. A phase-transition rule and nothing more: the [[Steering Phase Machine]] reads it only where it would otherwise answer P2 — on the tick VWC reaches `target_vwc_percent`, and on every post-completion tick after it — and the P2 setpoints (`p2_shot_duration_seconds`, `p2_shot_interval_minutes`, `maintenance_dryback_percent`, `p2_stop_before_lights_off_minutes`, `IrrigationConfig.soil_trigger_percent`) are left exactly as the grower configured them. Clearing the flag therefore restores the ordinary P1 → P2 → P3 day mid-run, from those same values, with nothing to re-enter. Deliberately **not** a phase lock: once in P3 the day behaves as any other P3, and the daily reset returns the growspace to P1 at the next lights-on. Distinct from `IrrigationConfig.auto_advance_p2_to_p3`, which is clock-driven — it ends a P2 that ran; this one means P2 never begins.
 
 **Crop Steering Phase Boundaries**
-The four datetimes (`lights_on`, `p0_end`, `p2_stop`, `lights_off`) for a given calendar day that delimit the Crop Steering Phase windows. Computed by `phase_boundary_times()` (`domain/steering_phase.py`) from `IrrigationStrategy.lights_on_time`/`detected_lights_on_time`, `p0_duration_minutes`, `p2_stop_before_lights_off_minutes`, and the growspace's day-length config (`flower_day_hours`/`veg_day_hours`, defaulting to 12). Returned as a `SteeringPhaseBoundaries` dataclass and used both to determine the current phase (`determine_time_period`) and to project the next shot window (`projected_shot_window`) — both behind the [[Steering Phase Machine]] seam, so the two can never disagree.
+The four datetimes (`lights_on`, `p0_end`, `p2_stop`, `lights_off`) for a given calendar day that delimit the Crop Steering Phase windows. Computed by `phase_boundary_times()` (`domain/steering_phase.py`) from `IrrigationStrategy.lights_on_time`/`detected_lights_on_time`, `p0_duration_minutes`, `p2_stop_before_lights_off_minutes`, and the growspace's stage-aware day-length config (`veg_day_hours` until a Plant has entered flower, then `flower_day_hours`, using the Grow Light Controller's photoperiod rule; defaulting to 12 without config). Returned as a `SteeringPhaseBoundaries` dataclass and used both to determine the current phase (`determine_time_period`) and to project the next shot window (`projected_shot_window`) — both behind the [[Steering Phase Machine]] seam, so the two can never disagree.
 
 **Steering Phase Machine**
 The stateful module in `domain/steering_phase.py` that owns the per-minute crop-steering tick decision (ADR-0023). A [[ShotComposer]]-style stateful controller: it retains the phase, the daily ramp-up target flag with its date guard, and the Volume Mode change-tracking pair, and owns their reset rules. Its small interface is `tick(SteeringTickInputs)` → [[Steering Tick Verdict]] (the whole decision: phase, shot request, composer reset, logbook notes), `mark_no_sensor()` (the disabled state), `reset()` (midnight), `restore(p1_completed_on, today)` (setup: resume a day whose P1 already completed, ADR-0049), read-only `current_phase`/`canonical_phase`, and `projected_shot_window(...)`. It owns **every** value the phase display can take — including `"Disabled (No Sensor)"` and `"Idle (no plants)"` — so phase state has exactly one home. Inputs are plain values only (strategy, config fields, resolved day-hours, live plant count, last confirmed shot, composer interval factor, whether the [[Startup Inhibit]] holds): no `hass`, no sensors, no coordinator (`tests/domain/test_steering_phase.py` is zero-mock). The [[VWCIrrigationCoordinator]] is the effects shell — it reads sensors, feeds the [[SubstrateTracker]], runs the runoff halt, and executes whatever the verdict names.

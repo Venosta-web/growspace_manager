@@ -142,8 +142,11 @@ async def test_failed_migration_does_not_publish_a_partial_schema(
 @pytest.mark.asyncio
 async def test_capture_identity_and_image_survive_restart(tmp_path: Path) -> None:
     """A UUIDv7 capture is durable before any Vision Analysis exists."""
+    # Setup runs image retention, so a fixed date ages out of the window.
+    captured_at = datetime.now(UTC).replace(microsecond=0)
     database = tmp_path / "growspace_vision.db"
     image_root = tmp_path / "images"
+    captured_at = datetime.now(UTC)
     store = VisionEvidenceStore(database, image_root)
     await store.async_setup()
     capture_id = store.mint_capture_id()
@@ -154,7 +157,7 @@ async def test_capture_identity_and_image_survive_restart(tmp_path: Path) -> Non
         growspace_name="Flower Tent",
         trigger_source=CaptureTrigger.SCHEDULED,
         light_window=LightWindow.EARLY,
-        started_at=datetime(2026, 9, 1, 6, tzinfo=UTC),
+        started_at=captured_at,
     )
 
     created = await store.async_start_capture(
@@ -163,7 +166,7 @@ async def test_capture_identity_and_image_survive_restart(tmp_path: Path) -> Non
         growspace_id="gs-1",
         growspace_name="Flower Tent",
         camera_id="camera.canopy",
-        captured_at=datetime(2026, 9, 1, 6, tzinfo=UTC),
+        captured_at=captured_at,
         light_window=LightWindow.EARLY,
         light_state=LightState.ON,
         trigger_source=CaptureTrigger.SCHEDULED,

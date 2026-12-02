@@ -22,10 +22,18 @@ from custom_components.growspace_manager.delivery_attempt_store import (
 from custom_components.growspace_manager.domain.delivery_attempt import (
     AttemptTrigger,
     DeliveryAttempt,
+    MeterAbsence,
+    MeterEvidence,
     TriggerEvidence,
     ValveReadback,
 )
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
+from custom_components.growspace_manager.models import (
+    EnvironmentConfig,
+    Growspace,
+    IrrigationConfig,
+)
+from custom_components.growspace_manager.models.flow_meter import FlowMeter
 from custom_components.growspace_manager.websocket.irrigation import (
     WS_TYPE_GET_DELIVERY_ATTEMPTS,
     websocket_get_delivery_attempts,
@@ -45,6 +53,8 @@ DAY = date(2026, 9, 28)
 # Local midnight opening DAY in Berlin, summer time.
 MIDNIGHT = datetime(2026, 9, 27, 22, 0, tzinfo=UTC)
 PUMP = "switch.irrigation_pump"
+ZONE_VALVE = "switch.zone_valve"
+ZONE_METER = "sensor.zone_water_total"
 
 
 @pytest.fixture
@@ -118,12 +128,20 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
         .confirmed_on(at + timedelta(seconds=1), DAY)
         .closed(off_commanded_at=at + timedelta(seconds=50))
         .read_back_off(at + timedelta(seconds=51))
+        # A zone meter that read more than the estimate, raising the charge,
+        # and the supply meter's own reading beside it (ADR-0064).
+        .metered(
+            MeterEvidence("sensor.zone_water_total", "cumulative_total", "L"),
+            0.74,
+            supply_meter=MeterEvidence("sensor.supply_flow", "rate", "L/min"),
+            supply_metered_l=0.79,
+        )
     )
     steering = replace(
         steering,
         valves=(
             ValveReadback(
-                "switch.zone_valve",
+                ZONE_VALVE,
                 at,
                 at + timedelta(milliseconds=100),
                 at + timedelta(seconds=51),
@@ -161,6 +179,13 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
             off_commanded_at=at + timedelta(seconds=20), abort_cause="emergency_stop"
         )
         .read_back_off(at + timedelta(seconds=21))
+        # A meter whose metadata no longer classifies reads nothing usable.
+        .metered(
+            MeterEvidence(
+                "sensor.zone_water_total", None, None, MeterAbsence.UNAVAILABLE
+            ),
+            None,
+        )
     )
     at = MIDNIGHT + timedelta(hours=15)
     interrupted = (
@@ -204,13 +229,59 @@ def _day(growspace_id: str) -> list[DeliveryAttempt]:
         .confirmed_on(at, DAY)
         .closed(off_commanded_at=at + timedelta(seconds=38.4))
         .read_back_off(at + timedelta(seconds=39))
+        .metered(
+            MeterEvidence(
+                "sensor.zone_water_total",
+                "cumulative_total",
+                "L",
+                MeterAbsence.STALE,
+            ),
+            None,
+        )
     )
+    # The zone's valve on every delivered shot, so the zone's setup is the
+    # same throughout and the steering shot is its Calibration Confidence's
+    # evidence.
+    aborted, fallback = (_through_valve(shot) for shot in (aborted, fallback))
     return [drain, interrupted, aborted, not_delivered, suppressed, fallback, steering]
+
+
+def _through_valve(attempt: DeliveryAttempt) -> DeliveryAttempt:
+    on = attempt.requested_at
+    return replace(
+        attempt,
+        valves=(
+            ValveReadback(
+                ZONE_VALVE,
+                on,
+                on + timedelta(milliseconds=100),
+                attempt.off_commanded_at,
+                attempt.off_confirmed_at,
+            ),
+        ),
+    )
+
+
+def _contract_growspace(growspace_id: str) -> Growspace:
+    """A zone metered by its own meter, behind a supply meter, through one valve."""
+    growspace = Growspace(
+        id=growspace_id,
+        name="Contract",
+        irrigation_config=IrrigationConfig(pump_flow_rate_ml_per_sec=12.5),
+        environment_config=EnvironmentConfig(
+            flow_meters=[
+                FlowMeter(ZONE_METER, "default"),
+                FlowMeter("sensor.supply_flow", "supply"),
+            ]
+        ),
+    )
+    growspace.default_zone.valves = [ZONE_VALVE]
+    return growspace
 
 
 def _coordinator(hass: HomeAssistant, growspace_id: str) -> MagicMock:
     coordinator = MagicMock()
-    coordinator.growspaces = {growspace_id: MagicMock()}
+    coordinator.growspaces = {growspace_id: _contract_growspace(growspace_id)}
     coordinator.deliveries = DeliveryAttemptStore(hass, "contract-entry")
     return coordinator
 
@@ -259,6 +330,15 @@ async def test_the_fixture_sets_every_field_somewhere(hass: HomeAssistant) -> No
         "interrupted",
     }
     assert {row["trigger"] for row in rows} == {t.value for t in AttemptTrigger}
+    assert {row["evidence"] for row in rows} == {"metered", "estimated", None}
+    assert {row["meter"]["absence"] for row in rows if row["meter"]} == {
+        None,
+        *(absence.value for absence in MeterAbsence),
+    }
+    assert {row["meter"]["kind"] for row in rows if row["meter"]} == {
+        "cumulative_total",
+        None,
+    }
 
 
 @pytest.mark.usefixtures("berlin")
@@ -282,6 +362,25 @@ async def test_the_day_is_read_oldest_first_with_its_local_bounds(
 
 
 @pytest.mark.usefixtures("berlin")
+async def test_a_metered_shot_carries_its_meters_and_raised_charge(
+    hass: HomeAssistant,
+) -> None:
+    wire = await _wire_form(hass)
+    (row,) = [
+        row for row in wire["attempts"] if row["attempt_id"] == "attempt-steering"
+    ]
+
+    assert row["evidence"] == "metered"
+    assert row["metered_l"] == 0.74
+    assert row["supply_metered_l"] == 0.79
+    assert row["meter"]["entity_id"] == "sensor.zone_water_total"
+    assert row["supply_meter"]["kind"] == "rate"
+    # 49 s at 12.5 ml/s is 0.6125 L estimated; 0.74 L is more than 0.1 L over.
+    assert row["departure"] == "over"
+    assert row["charged_l"] == 0.74
+
+
+@pytest.mark.usefixtures("berlin")
 async def test_a_merged_suppression_carries_its_count_and_span(
     hass: HomeAssistant,
 ) -> None:
@@ -292,6 +391,56 @@ async def test_a_merged_suppression_carries_its_count_and_span(
     assert row["reason"] == "cap_cycles"
     assert row["requested_at"] == "2026-09-28T08:00:00+00:00"
     assert row["last_requested_at"] == "2026-09-28T10:00:00+00:00"
+
+
+@pytest.mark.usefixtures("berlin")
+async def test_the_contract_day_carries_its_zones_stage(hass: HomeAssistant) -> None:
+    """The steering shot is the zone's one piece of evidence; the rest are not."""
+    wire = await _wire_form(hass)
+
+    assert wire["calibration"] == {
+        "zones": [
+            {
+                "zone_id": "default",
+                "stage": "unverified",
+                "evidence_count": 1,
+                "median_ratio": 1.208,
+                "meter": ZONE_METER,
+            }
+        ]
+    }
+
+
+@pytest.mark.usefixtures("berlin")
+async def test_each_zones_stage_is_judged_on_the_whole_store_not_the_day(
+    hass: HomeAssistant,
+) -> None:
+    """Five Disputed shots yesterday make an empty today's zone Disputed."""
+    coordinator = _coordinator(hass, "gs-contract")
+    deliveries = await coordinator.deliveries.async_load("gs-contract")
+    yesterday = MIDNIGHT - timedelta(hours=12)
+    deliveries.attempts = [
+        _through_valve(
+            _shot("gs-contract", f"yesterday-{hour}", yesterday + timedelta(hours=hour))
+        ).metered(MeterEvidence(ZONE_METER, "cumulative_total", "L"), 1.0)
+        for hour in range(5)
+    ]
+
+    wire = await websocket_get_delivery_attempts(
+        hass, coordinator, {"growspace_id": "gs-contract", "date": DAY}
+    )
+
+    assert wire["attempts"] == []
+    assert wire["calibration"]["zones"] == [
+        {
+            "zone_id": "default",
+            "stage": "disputed",
+            "evidence_count": 5,
+            # 1 L metered against 60 s at 12.5 ml/s.
+            "median_ratio": 1.333,
+            "meter": ZONE_METER,
+        }
+    ]
 
 
 async def test_an_unknown_growspace_is_not_found(hass: HomeAssistant) -> None:
@@ -359,6 +508,17 @@ async def test_an_empty_day_is_today_with_no_attempts(
         "starts_at": "2026-09-28T00:00:00+02:00",
         "ends_at": "2026-09-29T00:00:00+02:00",
         "attempts": [],
+        "calibration": {
+            "zones": [
+                {
+                    "zone_id": "default",
+                    "stage": "unverified",
+                    "evidence_count": 0,
+                    "median_ratio": None,
+                    "meter": None,
+                }
+            ]
+        },
     }
 
 

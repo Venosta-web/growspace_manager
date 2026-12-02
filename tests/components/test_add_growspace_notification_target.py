@@ -35,7 +35,7 @@ async def test_add_growspace_keeps_a_mobile_app_notify_target(
     )
     # mobile_app registers one notify service per device, named after it.
     hass.services.async_register("notify", "mobile_app_pixel_7", _ignore)
-    assert phone.config_entries == {phone_entry.entry_id}
+    assert phone.config_entry_id == phone_entry.entry_id
 
     await hass.services.async_call(
         DOMAIN,

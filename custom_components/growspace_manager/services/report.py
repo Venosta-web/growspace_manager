@@ -266,9 +266,7 @@ async def _get_plant_environmental_stats(
         return averages
 
     try:
-        from custom_components.growspace_manager.websocket import (  # noqa: PLC0415
-            _get_statistics_data,
-        )
+        from custom_components.growspace_manager.websocket import _get_statistics_data  # noqa: PLC0415
 
         stats = await _get_statistics_data(
             hass, entities_to_track, start_time, end_time, 60
