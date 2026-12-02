@@ -53,6 +53,9 @@ updates:
           - hassil
           - home-assistant-intents
     ignore:
+      # Home Assistant pins botocore, which requires python-dateutil <3.
+      - dependency-name: python-dateutil
+        versions: [">=3.0.0"]
       # The harness pins this pytest stack exactly; independent updates break it.
       - dependency-name: pytest
       - dependency-name: pytest-asyncio
