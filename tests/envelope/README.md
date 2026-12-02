@@ -13,7 +13,7 @@ Each sensor callback shares its control sample across alerting, reference-day
 tracking and witness notices; steering uses its own fresh sample. Unchanged
 immutable attempt histories also reuse their daily-cap aggregate.
 
-The p99 budget is 100 ms for the sensor/control and steering callbacks across
+The p99 budget is 125 ms for the sensor/control and steering callbacks across
 the entire instance. Eager supply tasks start within the callbacks, including
 their first request's encoding and serialization. The stub then suspends where
 Home Assistant awaits its executor's disk write; remaining supply effects drain

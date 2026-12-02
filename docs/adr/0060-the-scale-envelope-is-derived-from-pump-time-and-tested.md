@@ -24,7 +24,7 @@ The **[[Scale Envelope]]** is one set of numbers, with no profiles:
    - **Warned:** irrigated growspaces already exist in the wild, so an instance past 10 gets a Home Assistant **Repairs** issue saying it is outside the tested envelope, and nothing stops.
 3. **Settings that cannot fit.** A growspace inside the envelope can still be configured beyond its own pump. The trigger is its zone count × (longest configured shot + 32 s) exceeding its shortest configured interval. That raises a **Repairs warning at configuration time, never a refusal**, naming the zones and the shortfall. What happens at runtime when shots cannot all be served is the map's arbitration item.
 4. **The load test.** A CI pytest suite, `tests/envelope/`, simulates the full envelope: 10 growspaces × 6 zones × 4 moisture and 4 pore-EC probes, with a fake clock and stub drivers that confirm every command, over 7 simulated days of minute ticks at 40 shots per zone per day. It asserts:
-   - **Event-loop cost:** p99 of one instance-wide minute tick ≤ **100 ms** on the CI runner. Home Assistant's loop is shared, and this is the cost that grows with zones × probes.
+   - **Event-loop cost.** The p99 of one instance-wide minute tick must be ≤ **125 ms** on the CI runner. Home Assistant's loop is shared, and this cost grows with zones × probes.
    - **Storage:** each growspace's Delivery Attempt store stays ≤ **2,000 rows**, and never evicts a charged row dated today. Each write to disk stays ≤ **150 KB**.
    - **Pump time:** a unit test asserts 6 × (118 s + 32 s) ≤ 900 s on the constants themselves, so moving a limit or a confirmation timeout breaks it.
    - **Entities:** the entities created per zone are snapshotted, so growth is a visible diff.

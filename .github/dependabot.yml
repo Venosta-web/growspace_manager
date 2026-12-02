@@ -28,7 +28,6 @@ updates:
       - dependency-name: beautifulsoup4
       - dependency-name: aiosqlite
       - dependency-name: python-dateutil
-      - dependency-name: pycares
       - dependency-name: ruff
       - dependency-name: mypy
       - dependency-name: pre-commit
