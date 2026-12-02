@@ -53,7 +53,7 @@ async def test_a_child_device_has_no_printer_model(hass: HomeAssistant) -> None:
     parent = registry.async_get(parent_id)
     assert isinstance(parent, dr.DeviceEntry)
     child = registry.async_get_or_create_child(
-        config_entry_id=next(iter(parent.config_entries)),
+        config_entry_id=parent.config_entry_id,
         identifiers={("niimbot", "child-address")},
         parent_device_id=parent_id,
     )
