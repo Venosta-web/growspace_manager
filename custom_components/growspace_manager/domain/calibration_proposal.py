@@ -4,29 +4,35 @@ A corrected ``pump_flow_rate_ml_per_sec`` changes how long every volume-sized
 shot runs and what the daily cap charges, so it is only ever **proposed**, as a
 fixable Repairs issue the grower applies (ADR-0064 item 7).
 
-This module builds the proposal from its first source, the tank. A raised
-[[Tank–Pump Disagreement]] says the tank drop and the pump figure have parted
-company for days; the ratio of the two on the disagreeing days is what the
-configured rate is off by, if the flow rate is the cause. The tank cannot say
-which zone its water went to, and a zone with a meter has better evidence, so a
-tank-sourced proposal exists only for a growspace with **one zone and no meter
-on it**. The meter-sourced proposal will reuse the same shape.
+It has two sources:
+
+- **The meter.** A zone whose [[Calibration Confidence]] is Disputed has a
+  meter that has read, shot after shot, a steady multiple of what its
+  configured rate said went out. That median ratio is what the rate is off by.
+- **The tank.** A raised [[Tank–Pump Disagreement]] says the tank drop and the
+  pump figure have parted company for days; the ratio of the two on the
+  disagreeing days is what the configured rate is off by, if the flow rate is
+  the cause. The tank cannot say which zone its water went to, and a zone with
+  a meter has better evidence, so a tank-sourced proposal exists only for a
+  growspace with **one zone and no meter on it**.
 
 A ratio close to a common unit mix-up is not a flow rate the grower got wrong:
 it is a unit declared wrong somewhere, and proposing it would rescale every
 shot by that factor. The **unit guard** withholds Apply for it, and the issue
 names the entity whose unit to check instead.
 
-Everything here is arithmetic over the disagreement's judged days. It reads no
-sensor and touches no ``hass``.
+Everything here is arithmetic over a zone's judged confidence or the
+disagreement's judged days. It reads no sensor and touches no ``hass``.
 """
 
 from __future__ import annotations
 
 from collections.abc import Iterable
 from dataclasses import dataclass
+from enum import StrEnum
 import statistics
 
+from .calibration_confidence import CalibrationConfidence, ConfidenceStage
 from .tank_pump_disagreement import DayComparison, DayVerdict, TankPumpDisagreement
 
 
@@ -80,14 +86,24 @@ def tank_evidence_applies(*, zones: int, zone_metered: bool) -> bool:
     return zones == 1 and not zone_metered
 
 
+class ProposalSource(StrEnum):
+    """Which evidence a proposal was read from."""
+
+    METER = "meter"
+    TANK = "tank"
+
+
 @dataclass(frozen=True, slots=True)
 class CalibrationProposal:
     """A corrected flow rate for one zone, and the evidence behind it.
 
     ``entities`` are the sensors the evidence was read from, which the unit
     guard names when the ratio looks like a mix-up rather than a wrong rate.
+    ``evidence_count`` counts metered shots for the meter, disagreeing days for
+    the tank.
     """
 
+    source: ProposalSource
     configured_ml_per_sec: float
     median_ratio: float
     evidence_count: int
@@ -134,9 +150,37 @@ def tank_sourced_proposal(
     if not ratios:
         return None
     proposal = CalibrationProposal(
+        source=ProposalSource.TANK,
         configured_ml_per_sec=configured_ml_per_sec,
         median_ratio=statistics.median(ratios),
         evidence_count=len(ratios),
         entities=disagreement.tanks,
+    )
+    return proposal if proposal.proposed_ml_per_sec > 0 else None
+
+
+def meter_sourced_proposal(
+    confidence: CalibrationConfidence, *, configured_ml_per_sec: float
+) -> CalibrationProposal | None:
+    """Propose a corrected rate for a Disputed zone, if one fits.
+
+    It proposes the configured rate × the median ratio of metered to estimated
+    litres. There is nothing to propose unless the zone is Disputed, when no
+    rate is configured to correct, or when the correction rounds to nothing.
+    """
+    median = confidence.median_ratio
+    if (
+        confidence.stage is not ConfidenceStage.DISPUTED
+        or confidence.meter is None
+        or median is None
+        or configured_ml_per_sec <= 0
+    ):
+        return None
+    proposal = CalibrationProposal(
+        source=ProposalSource.METER,
+        configured_ml_per_sec=configured_ml_per_sec,
+        median_ratio=median,
+        evidence_count=confidence.evidence_count,
+        entities=(confidence.meter,),
     )
     return proposal if proposal.proposed_ml_per_sec > 0 else None

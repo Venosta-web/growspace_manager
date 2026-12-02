@@ -463,7 +463,7 @@ How far an [[Irrigation Zone]]'s estimated volumes can be believed. It is **Unve
 - It is Verified when at least 5 of those have a median ratio within ±15%, and Disputed when at least 5 have one outside it.
 - It is Unverified otherwise. That is the actuator-confirmed baseline, and every zone without a meter stays there.
 - It is derived from the 7-day attempt store, not stored, so it decays when metered evidence stops.
-- A change to the zone's flow rate, valves or meter resets it.
+- A change to the zone's flow rate, valves or meter resets it. The reset is read off the attempts too: only those delivered since the newest one sized at another rate, through other valves, or read by another meter or by none count.
 - The tank never moves it.
 
 See ADR-0064.

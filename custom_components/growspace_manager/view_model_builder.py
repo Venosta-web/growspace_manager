@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from homeassistant.util import dt as dt_util
 
 from .crop_steering import get_crop_steering_state
+from .domain.calibration_confidence import calibration_zones_view
 from .domain.irrigation_recipe import recipe_has_drifted
 from .domain.irrigation_zone import effective_config, effective_strategy
 from .domain.plant_metrics import count_live_plants
@@ -203,16 +204,18 @@ class ViewModelBuilder:
             else {"open_zone_id": None, "claims": []}
         )
 
-        # Calibration evidence (ADR-0064 item 13): today the Tank–Pump
-        # Disagreement. A growspace without an irrigation coordinator has no
-        # attempts, so nothing to compare.
+        # Calibration evidence (ADR-0064 item 13): each zone's Calibration
+        # Confidence and the Tank–Pump Disagreement. A growspace without an
+        # irrigation coordinator has no attempts, so every zone is Unverified
+        # and there is nothing to compare.
         serialized["calibration"] = (
             irr_coord.calibration_payload()
             if irr_coord is not None and hasattr(irr_coord, "calibration_payload")
             else {
+                "zones": calibration_zones_view(growspace, ()),
                 "tank_pump_disagreement": TankPumpDisagreement().view(
                     dt_util.now().date()
-                )
+                ),
             }
         )
 
