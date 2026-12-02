@@ -348,6 +348,7 @@ class SubstrateTracker:
 
     def get_latest_overnight_dryback(self) -> dict[str, Any] | None:
         """Return the most recent committed overnight dryback event, or None."""
+        event: dict[str, Any]
         for event in reversed(self._history.events):
             if event["event_type"] == "overnight":
                 return event

@@ -146,6 +146,7 @@ async def test_capture_identity_and_image_survive_restart(tmp_path: Path) -> Non
     captured_at = datetime.now(UTC).replace(microsecond=0)
     database = tmp_path / "growspace_vision.db"
     image_root = tmp_path / "images"
+    captured_at = datetime.now(UTC)
     store = VisionEvidenceStore(database, image_root)
     await store.async_setup()
     capture_id = store.mint_capture_id()

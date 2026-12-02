@@ -292,11 +292,7 @@ class VisionConnection:
         # AddonManager would raise KeyError before its own error handling.
         # Everything below stays in Core's `AddonInfo`/`AddonState` vocabulary
         # rather than `aiohasupervisor`'s, whose models are not a public API.
-        from homeassistant.components.hassio import (  # noqa: PLC0415
-            AddonError,
-            AddonManager,
-            AddonState,
-        )
+        from homeassistant.components.hassio import AddonError, AddonManager, AddonState  # noqa: PLC0415
 
         slug = await self._async_installed_app_slug()
         manager = AddonManager(self._hass, _LOGGER, _APP_NAME, slug)
@@ -330,9 +326,7 @@ class VisionConnection:
         discovered by suffix and never hard-coded: a hard-coded slug would work
         on exactly one machine.
         """
-        from homeassistant.components.hassio import (  # noqa: PLC0415
-            get_supervisor_client,
-        )
+        from homeassistant.components.hassio import get_supervisor_client  # noqa: PLC0415
 
         try:
             installed = await get_supervisor_client(self._hass).addons.list()

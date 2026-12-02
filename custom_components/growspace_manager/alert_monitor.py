@@ -224,6 +224,7 @@ class AlertMonitor:
         arrived; it is closed rather than made to answer for the new streak.
         """
         activation_id = state.streak_started_capture_id
+        active_alert: dict[str, Any]
         for active_alert in reversed(self._alerts):
             if not _is_active_condition(
                 active_alert, state.growspace_id, state.camera_id

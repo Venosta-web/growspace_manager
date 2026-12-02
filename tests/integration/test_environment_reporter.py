@@ -1,6 +1,6 @@
 """Tests for the EnvironmentReporter service."""
 
-import datetime
+import datetime as dt
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -206,7 +206,7 @@ class TestEnvironmentReporter:
         reporter = EnvironmentReporter(hass, mock_coordinator)
 
         now = dt_util.utcnow()
-        start_time = now - datetime.timedelta(hours=12)
+        start_time = now - dt.timedelta(hours=12)
         reporter._state_start_times["gs1"] = start_time
 
         with patch.object(reporter, "_generate_report") as mock_report:
@@ -234,7 +234,7 @@ class TestEnvironmentReporter:
         reporter = EnvironmentReporter(hass, mock_coordinator)
 
         now = dt_util.utcnow()
-        start_time = now - datetime.timedelta(hours=12)
+        start_time = now - dt.timedelta(hours=12)
         reporter._state_start_times["gs1"] = start_time
 
         with patch.object(reporter, "_generate_report") as mock_report:
@@ -254,7 +254,7 @@ class TestEnvironmentReporter:
         reporter = EnvironmentReporter(hass, mock_coordinator)
 
         now = dt_util.utcnow()
-        start_time = now - datetime.timedelta(minutes=10)  # Too short
+        start_time = now - dt.timedelta(minutes=10)  # Too short
         reporter._state_start_times["gs1"] = start_time
 
         with patch.object(reporter, "_generate_report") as mock_report:
@@ -291,7 +291,7 @@ class TestEnvironmentReporter:
         """Test basic stat calculation."""
         reporter = EnvironmentReporter(hass, mock_coordinator)
         t1 = dt_util.utcnow()
-        t2 = t1 + datetime.timedelta(hours=1)
+        t2 = t1 + dt.timedelta(hours=1)
 
         # Mock history states
         mock_states = [
@@ -318,7 +318,7 @@ class TestEnvironmentReporter:
         """Test stats filters out unavailable/invalid values."""
         reporter = EnvironmentReporter(hass, mock_coordinator)
         t1 = dt_util.utcnow()
-        t2 = t1 + datetime.timedelta(hours=1)
+        t2 = t1 + dt.timedelta(hours=1)
 
         mock_states = [
             State("sensor.val", "10.0"),
@@ -342,7 +342,7 @@ class TestEnvironmentReporter:
         """Test stats returning None when no data."""
         reporter = EnvironmentReporter(hass, mock_coordinator)
         t1 = dt_util.utcnow()
-        t2 = t1 + datetime.timedelta(hours=1)
+        t2 = t1 + dt.timedelta(hours=1)
 
         with patch.object(
             hass, "async_add_executor_job", new_callable=AsyncMock
@@ -373,7 +373,7 @@ class TestEnvironmentReporter:
         reporter = EnvironmentReporter(hass, mock_coordinator)
 
         t1 = dt_util.utcnow()
-        t2 = t1 + datetime.timedelta(hours=12)
+        t2 = t1 + dt.timedelta(hours=12)
 
         events = async_capture_events(hass, EVENT_GROWSPACE_LOG_ENTRY)
 
