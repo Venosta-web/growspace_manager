@@ -343,6 +343,7 @@ METRIC_HUMIDITY = "humidity"
 
 # Attributes
 ATTR_GROWSPACE_ID = "growspace_id"
+ATTR_ZONE_ID = "zone_id"
 ATTR_PLANT_ID = "plant_id"
 ATTR_PLANT_IDS = "plant_ids"
 ATTR_STRAIN = "strain"

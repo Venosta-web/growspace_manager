@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from datetime import UTC, date, datetime
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 import json
 from pathlib import Path
 from unittest.mock import patch
@@ -20,6 +21,13 @@ from custom_components.growspace_manager.const import (
     SubstrateMediaType,
 )
 from custom_components.growspace_manager.coordinator import GrowspaceCoordinator
+from custom_components.growspace_manager.domain.calibration_confidence import ZoneSetup
+from custom_components.growspace_manager.domain.delivery_attempt import (
+    AttemptTrigger,
+    DeliveryAttempt,
+    MeterEvidence,
+    ValveReadback,
+)
 from custom_components.growspace_manager.domain.setup_preset import stamp_modules
 from custom_components.growspace_manager.domain.supply_queue import SupplyClaim
 from custom_components.growspace_manager.domain.tank_pump_disagreement import (
@@ -773,6 +781,47 @@ def _raised_disagreement() -> TankPumpDisagreement:
     )
 
 
+def _metered_shots(
+    growspace: Growspace, zone_id: str, ratio: float, count: int
+) -> list[DeliveryAttempt]:
+    """Return ``count`` shots into the zone, each metered at ``ratio`` × its estimate.
+
+    Delivered under the zone's setup as configured, so they are its Calibration
+    Confidence evidence.
+    """
+    zone = next(zone for zone in growspace.irrigation_zones if zone.id == zone_id)
+    setup = ZoneSetup.of_zone(zone, growspace.environment_config.flow_meters)
+    assert setup.meter is not None
+    shots = []
+    for index in range(count):
+        on = datetime(2026, 8, 10, 6, tzinfo=UTC) + timedelta(hours=index)
+        attempt = (
+            DeliveryAttempt.requested(
+                attempt_id=f"contract-{zone_id}-{index}",
+                growspace_id=growspace.id,
+                output="switch.contract_irrigation_pump",
+                trigger=AttemptTrigger.SCHEDULE,
+                planned_s=60.0,
+                flow_rate_ml_per_sec=zone.pump_flow_rate_ml_per_sec,
+                requested_at=on,
+                zone_id=zone_id,
+            )
+            .commanded(on)
+            .confirmed_on(on, on.date())
+        )
+        attempt = replace(
+            attempt, valves=tuple(ValveReadback(v, on, on) for v in zone.valves)
+        ).closed(off_commanded_at=on + timedelta(seconds=60))
+        assert attempt.estimated_l is not None
+        shots.append(
+            attempt.metered(
+                MeterEvidence(setup.meter, "cumulative_total", "L"),
+                attempt.estimated_l * ratio,
+            )
+        )
+    return shots
+
+
 async def _build_contract_payload(hass: HomeAssistant) -> dict[str, object]:
     """Build the fixture payload through the real ``get_data`` path."""
     entry = MockConfigEntry(
@@ -824,6 +873,10 @@ async def _build_contract_payload(hass: HomeAssistant) -> dict[str, object]:
         },
     )
     growspace.irrigation_zones = candidate.irrigation_zones
+    # A rate of its own, so its shots have estimates for the meter to check.
+    next(
+        zone for zone in growspace.irrigation_zones if zone.id == "north"
+    ).pump_flow_rate_ml_per_sec = 20.0
     growspace.default_zone.probe_cells = {
         probe["entity_id"]: (1, 1) for probe in probe_documents(growspace.default_zone)
     }
@@ -850,6 +903,12 @@ async def _build_contract_payload(hass: HomeAssistant) -> dict[str, object]:
     _ = north.control_measurement
     north._response_watch.unresponsive_since = datetime(2026, 8, 11, 12, tzinfo=UTC)
     irrigation._deliveries.calibration = _raised_disagreement()
+    # One zone Verified and one Disputed, so both stages and a numeric median
+    # ratio reach the wire.
+    irrigation._deliveries.attempts.extend(
+        _metered_shots(growspace, growspace.default_zone.id, 1.02, 5)
+        + _metered_shots(growspace, "north", 1.3, 6)
+    )
     due = datetime(2026, 8, 11, 11, 58, tzinfo=UTC)
     irrigation._serving_claim = SupplyClaim(
         growspace.default_zone.id, due, "steering", 0

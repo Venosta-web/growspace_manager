@@ -43,7 +43,8 @@ from .delivery_attempt_store import (
     DeliveryRecordUnreadable,
     GrowspaceDeliveries,
 )
-from .domain.calibration_proposal import tank_sourced_proposal
+from .domain.calibration_confidence import calibration_zones_view, growspace_confidence
+from .domain.calibration_proposal import meter_sourced_proposal, tank_sourced_proposal
 from .domain.control_measurement import (
     ControlMeasurement,
     ProbeResponseWatch,
@@ -153,7 +154,7 @@ from .reliability_store import (
     inhibited,
     skipped,
 )
-from .repairs import async_file_calibration_proposal
+from .repairs import async_file_calibration_proposals
 from .tank_monitor import (
     TankLevelMonitor,
     TankWatchBook,
@@ -1971,13 +1972,15 @@ class BaseIrrigationCoordinator:
 
     @callback
     def _watch_calibration(self) -> None:
-        """Follow the Tank–Pump Disagreement on the sensor tick (ADR-0064 item 9).
+        """Follow the calibration evidence on the sensor tick (ADR-0064 items 6-9).
 
         Every minute, a qualifying tank at an Unknown Tank Level marks today as
         one that cannot be judged. On the first tick after local midnight, the
         day just ended is judged, with any a stopped process slept through.
-        Then the tank-sourced Calibration Proposal is filed while one stands,
-        and withdrawn when none does (item 7).
+        Then each zone's Calibration Confidence is read off the attempts, and
+        each zone's Calibration Proposal — the meter's for a Disputed zone,
+        else the tank's — is filed while one stands and withdrawn when none
+        does (item 7).
         """
         now = utcnow()
         today = as_local(now).date()
@@ -2010,24 +2013,37 @@ class BaseIrrigationCoordinator:
             _LOGGER.info("Growspace %s: %s", self._growspace_id, message)
             self._fire_logbook_event(message, CATEGORY_CALIBRATION)
         self._supply._deliveries.set_calibration(record)
-        async_file_calibration_proposal(
+        # Each zone's own meter speaks first; the tank only for a lone zone no
+        # meter sees (ADR-0064 item 7), which tank_sourced_proposal checks.
+        zones = growspace.irrigation_zones
+        confidences = growspace_confidence(growspace, self._supply._deliveries.attempts)
+        async_file_calibration_proposals(
             self.hass,
             growspace,
-            tank_sourced_proposal(
-                record,
-                configured_ml_per_sec=self._zone.pump_flow_rate_ml_per_sec,
-                # Until zones (ADR-0057) a growspace is its own one zone, and
-                # until metering (ADR-0064 item 12) no zone has a meter.
-                zones=len(self.growspace.irrigation_zones),
-                zone_metered=False,
-            ),
+            {
+                zone.id: meter_sourced_proposal(
+                    confidence, configured_ml_per_sec=zone.pump_flow_rate_ml_per_sec
+                )
+                or tank_sourced_proposal(
+                    record,
+                    configured_ml_per_sec=zone.pump_flow_rate_ml_per_sec,
+                    zones=len(zones),
+                    zone_metered=confidence.meter is not None,
+                )
+                for zone, confidence in zip(zones, confidences, strict=True)
+            },
         )
 
     def calibration_payload(self) -> dict[str, Any]:
-        """Return the view model's ``calibration`` block."""
+        """Return the view model's ``calibration`` block (ADR-0064 item 13)."""
         today = as_local(utcnow()).date()
         _, record, _ = self._calibration_now(today)
-        return {"tank_pump_disagreement": record.view(today)}
+        return {
+            "zones": calibration_zones_view(
+                self.growspace, self._supply._deliveries.attempts
+            ),
+            "tank_pump_disagreement": record.view(today),
+        }
 
     def tank_diagnostics(self) -> list[dict[str, Any]]:
         """Report every configured tank, including sensors without a valid reading."""

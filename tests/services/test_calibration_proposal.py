@@ -226,6 +226,7 @@ async def test_a_raised_disagreement_files_one_fixable_proposal(
     assert issue.translation_key == "calibration_proposal"
     assert issue.translation_placeholders == {
         "growspace": "Tent",
+        "zone": "default",
         "configured": "10",
         "proposed": "15",
         "evidence_count": "2",
@@ -234,6 +235,7 @@ async def test_a_raised_disagreement_files_one_fixable_proposal(
     }
     assert issue.data == {
         "growspace_id": GROWSPACE_ID,
+        "zone_id": "default",
         "configured_ml_per_sec": RATE,
         "proposed_ml_per_sec": 15.0,
     }

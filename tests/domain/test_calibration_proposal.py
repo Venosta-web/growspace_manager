@@ -7,9 +7,15 @@ from datetime import date, timedelta
 
 import pytest
 
+from custom_components.growspace_manager.domain.calibration_confidence import (
+    CalibrationConfidence,
+    ConfidenceStage,
+)
 from custom_components.growspace_manager.domain.calibration_proposal import (
     UNIT_MIX_UPS,
     CalibrationProposal,
+    ProposalSource,
+    meter_sourced_proposal,
     tank_evidence_applies,
     tank_ratios,
     tank_sourced_proposal,
@@ -171,6 +177,7 @@ def test_a_raised_disagreement_proposes_the_rate_times_the_median() -> None:
     proposal = _propose(record, rate=10.0)
 
     assert proposal == CalibrationProposal(
+        source=ProposalSource.TANK,
         configured_ml_per_sec=10.0,
         median_ratio=1.5,
         evidence_count=3,
@@ -229,3 +236,71 @@ def test_nothing_is_proposed_without_evidence_for_this_zone(
 ) -> None:
     """Every refusal leaves the growspace with no proposal at all."""
     assert _propose(record, rate=rate, zones=zones, zone_metered=zone_metered) is None
+
+
+# ── The meter-sourced proposal ─────────────────────────────────────────────
+
+METER = "sensor.zone_total"
+
+
+def _judged(
+    stage: ConfidenceStage, *ratios: float, meter: str | None = METER
+) -> CalibrationConfidence:
+    return CalibrationConfidence(
+        zone_id="bench", stage=stage, ratios=ratios, meter=meter
+    )
+
+
+def test_a_disputed_zone_proposes_the_rate_times_the_median_ratio() -> None:
+    """The meter read 1.4 × what the configured rate said went out."""
+    confidence = _judged(ConfidenceStage.DISPUTED, 1.4, 1.5, 1.3, 40.0, 1.4)
+
+    proposal = meter_sourced_proposal(confidence, configured_ml_per_sec=10.0)
+
+    assert proposal == CalibrationProposal(
+        source=ProposalSource.METER,
+        configured_ml_per_sec=10.0,
+        median_ratio=1.4,
+        evidence_count=5,
+        entities=(METER,),
+    )
+    assert proposal.proposed_ml_per_sec == 14.0
+    assert proposal.applicable
+
+
+def test_a_meter_ratio_like_a_unit_mix_up_offers_no_apply() -> None:
+    """A meter declared in litres that reports gallons: name the meter, not a rate."""
+    confidence = _judged(ConfidenceStage.DISPUTED, *[0.264] * 5)
+
+    proposal = meter_sourced_proposal(confidence, configured_ml_per_sec=10.0)
+
+    assert proposal is not None
+    assert proposal.mix_up is not None
+    assert proposal.mix_up.factor == 0.264
+    assert not proposal.applicable
+    assert proposal.entities == (METER,)
+
+
+@pytest.mark.parametrize(
+    ("confidence", "rate"),
+    [
+        pytest.param(
+            _judged(ConfidenceStage.VERIFIED, *[1.0] * 5), 10.0, id="verified"
+        ),
+        pytest.param(
+            _judged(ConfidenceStage.UNVERIFIED, *[1.4] * 4), 10.0, id="unverified"
+        ),
+        pytest.param(
+            _judged(ConfidenceStage.DISPUTED, *[1.4] * 5), 0.0, id="no rate configured"
+        ),
+        pytest.param(
+            _judged(ConfidenceStage.DISPUTED, *[0.0] * 5),
+            10.0,
+            id="a meter reading nothing",
+        ),
+    ],
+)
+def test_only_a_disputed_zone_with_a_rate_to_correct_is_proposed(
+    confidence: CalibrationConfidence, rate: float
+) -> None:
+    assert meter_sourced_proposal(confidence, configured_ml_per_sec=rate) is None

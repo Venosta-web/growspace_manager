@@ -97,7 +97,15 @@
         "reference_attempt_id": "reference-shot",
         "reference_day": "2026-09-27"
       },
-      "valves": [],
+      "valves": [
+        {
+          "off_commanded_at": "2026-09-28T07:00:38.400000+00:00",
+          "off_confirmed_at": "2026-09-28T07:00:39+00:00",
+          "on_commanded_at": "2026-09-28T07:00:00+00:00",
+          "on_confirmed_at": "2026-09-28T07:00:00.100000+00:00",
+          "output": "switch.zone_valve"
+        }
+      ],
       "zone_id": "default"
     },
     {
@@ -213,7 +221,15 @@
       "trigger_evidence": {
         "slot": "14:00:00"
       },
-      "valves": [],
+      "valves": [
+        {
+          "off_commanded_at": "2026-09-28T12:00:20+00:00",
+          "off_confirmed_at": "2026-09-28T12:00:21+00:00",
+          "on_commanded_at": "2026-09-28T12:00:00+00:00",
+          "on_confirmed_at": "2026-09-28T12:00:00.100000+00:00",
+          "output": "switch.zone_valve"
+        }
+      ],
       "zone_id": "default"
     },
     {
@@ -289,6 +305,17 @@
       "zone_id": null
     }
   ],
+  "calibration": {
+    "zones": [
+      {
+        "evidence_count": 1,
+        "median_ratio": 1.208,
+        "meter": "sensor.zone_water_total",
+        "stage": "unverified",
+        "zone_id": "default"
+      }
+    ]
+  },
   "date": "2026-09-28",
   "ends_at": "2026-09-29T00:00:00+02:00",
   "growspace_id": "gs-contract",

@@ -24,6 +24,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   meter with no usable reading leaves `metered_l` absent, with `meter_stale` or
   `meter_unavailable`, and the attempt stays estimated. A reading above the
   charge raises the daily cap's Dispensed Volume to it.
+- Calibration Confidence: each irrigation zone is **Verified**, **Disputed** or
+  **Unverified**, judged from the ratio of metered to estimated litres over its
+  last 10 metered `completed`/`aborted` shots above 0.1 L, since its flow rate,
+  valves or meter last changed (a meter removed and put back starts afresh).
+  Five shots decide, at ±15 % around their median; a zone no meter sees stays
+  Unverified, and the tank never moves it. Nothing is stored: the stage is read
+  off the 7-day attempt store. It is in the growspace's `calibration.zones` and
+  beside the day read's attempts.
+- A Disputed zone gets a meter-sourced Calibration Proposal: its own fixable
+  Repairs issue offering the configured rate × the median ratio, with no Apply
+  and the meter named when the ratio looks like a unit mix-up. A growspace with
+  one zone sees no zone named in it. A zone a meter sees no longer gets the
+  tank-sourced proposal. Apply writes that zone's rate.
 
 - **Reopening a Finalized Grow Run**: an administrator can return a
   Finalized Run to Completed with `reopen_grow_run`, giving a reason. The

@@ -19,6 +19,9 @@ from custom_components.growspace_manager.crop_steering_history import (
 from custom_components.growspace_manager.delivery_attempt_store import (
     DeliveryRecordUnreadable,
 )
+from custom_components.growspace_manager.domain.calibration_confidence import (
+    calibration_zones_view,
+)
 from custom_components.growspace_manager.domain.zone_edit import resolve_zone
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
 from custom_components.growspace_manager.schemas import (
@@ -264,9 +267,11 @@ async def websocket_get_delivery_attempts(
     it touches, from its request to the latest moment it records; a merged run
     of suppressions carries its count, and its first and last request, whole.
     An unreadable record is refused rather than answered with an empty day.
+    Beside the day, each zone's Calibration Confidence as it stands now.
     """
     growspace_id: str = msg["growspace_id"]
-    if coordinator.growspaces.get(growspace_id) is None:
+    growspace = coordinator.growspaces.get(growspace_id)
+    if growspace is None:
         raise GrowspaceNotFoundError(f"Growspace {growspace_id} not found")
 
     day = msg.get("date") or dt_util.now().date()
@@ -281,6 +286,12 @@ async def websocket_get_delivery_attempts(
         "starts_at": starts_at.isoformat(),
         "ends_at": ends_at.isoformat(),
         "attempts": [attempt.as_dict() for attempt in attempts],
+        # Each zone's stage as of now, read off the whole store rather than the
+        # day, so an attempt's detail can say how far its zone's estimate can be
+        # believed (ADR-0064 item 13).
+        "calibration": {
+            "zones": calibration_zones_view(growspace, deliveries.attempts)
+        },
     }
 
 
