@@ -514,7 +514,9 @@ async def test_confirmed_cycle_is_delivered(
     run = await _run_cycles(coordinator, FakeSwitch(on_after=2.0, off_after=0.3))
 
     assert run.slept[0] == 30
-    run.record_water.assert_awaited_once_with(pytest.approx(_liters(30)))
+    run.record_water.assert_awaited_once()
+    (booked,) = run.record_water.await_args.args
+    assert booked == pytest.approx(_liters(30))
     assert coordinator.cycles_today == 1
     assert coordinator.last_cycle_timestamp is not None
     assert not coordinator.controller_snapshot().requires_ack
