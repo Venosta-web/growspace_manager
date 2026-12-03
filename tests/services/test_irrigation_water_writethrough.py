@@ -37,6 +37,7 @@ from custom_components.growspace_manager.vwc_irrigation_coordinator import (
 )
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State
+from homeassistant.util import dt as dt_util
 from tests.zones import set_strategy
 
 # This suite shares one `hass.states` mock across every sensor, so it
@@ -196,15 +197,10 @@ async def test_completed_cycle_skips_write_in_tank_mode(
     assert growspace.water_usage.total_liters == 0.0
 
 
-async def test_flow_sensor_does_not_reopen_the_pump_estimate_in_tank_mode(
+async def test_fully_metered_tank_falls_back_to_estimate_when_meter_has_no_reading(
     make_coordinator, mock_hass: MagicMock, freezer: FrozenDateTimeFactory
 ) -> None:
-    """A configured flow meter leaves the tank measuring (#853).
-
-    Were it to switch Tank-Derived Water Mode off, the shot would be booked as
-    a pump estimate and the figure would quietly become the less accurate one.
-    The meter now reads each shot (#903), but only onto its Delivery Attempt.
-    """
+    """Missing meter evidence falls back to the estimate even with a tank."""
     growspace = _pump_growspace(tank_mode=True)
     growspace.environment_config.flow_meters = [FlowMeter("sensor.flow", "supply")]
     growspace.environment_config.drain_volume_sensors = ["sensor.drain"]
@@ -218,8 +214,14 @@ async def test_flow_sensor_does_not_reopen_the_pump_estimate_in_tank_mode(
     # The shot's Metering Window ends with its tail, or here.
     coordinator.async_cancel_listeners()
 
-    assert growspace.water_usage.daily_readings == []
-    assert growspace.water_usage.total_liters == 0.0
+    assert growspace.water_usage.daily_readings == [
+        {
+            "date": dt_util.now().date().isoformat(),
+            "liters": 3.0,
+            "source": "pump_estimate",
+        }
+    ]
+    assert growspace.water_usage.total_liters == pytest.approx(3.0)
 
 
 async def test_recorded_pump_water_is_committed_for_persistence(

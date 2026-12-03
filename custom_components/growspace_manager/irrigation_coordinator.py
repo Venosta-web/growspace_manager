@@ -130,8 +130,10 @@ from .domain.tank_pump_disagreement import (
 from .domain.unknown_tank_level import UnknownTankLevel
 from .domain.water_aggregation import (
     WATER_SOURCE_PUMP_ESTIMATE,
+    is_fully_metered,
     is_tank_derived_mode,
     record_daily_water,
+    settle_attempt_water,
 )
 from .domain.zone_edit import probe_documents, resolve_zone
 from .exceptions import GrowspaceError
@@ -1900,20 +1902,26 @@ class BaseIrrigationCoordinator:
         """Return the estimated water volume for a cycle in litres."""
         return cycle_volume_liters(self._config(), duration)
 
-    async def _async_record_pump_water(self, liters: float) -> None:
-        """Persist an estimated pump-cycle volume into WaterUsageData (ADR-0017).
-
-        Skipped in Tank-Derived Water Mode, where the reservoir already measures
-        this water — writing a pump estimate too would double-count. Commits
-        through the main coordinator so the figure survives a restart. It is
-        never what the daily caps enforce; that is Dispensed Volume (ADR-0054).
-        """
-        if liters <= 0:
-            return
+    async def _async_record_pump_water(
+        self,
+        liters: float,
+        *,
+        reference_date: date,
+        pending_attempt_id: str | None,
+    ) -> None:
+        """Write the pump estimate until the Metering Window can settle it."""
         growspace = self.growspace
-        if is_tank_derived_mode(growspace):
+        if is_tank_derived_mode(growspace) and not is_fully_metered(growspace):
             return
-        record_daily_water(growspace, liters, source=WATER_SOURCE_PUMP_ESTIMATE)
+        if liters <= 0 and pending_attempt_id is None:
+            return
+        record_daily_water(
+            growspace,
+            liters,
+            source=WATER_SOURCE_PUMP_ESTIMATE,
+            reference_date=reference_date.isoformat(),
+            pending_attempt_id=pending_attempt_id,
+        )
         await self._main_coordinator.async_commit()
 
     def _is_lights_dark(self) -> bool:
@@ -2427,9 +2435,23 @@ class BaseIrrigationCoordinator:
             # Evidence only: a reading that cannot be used leaves the shot
             # estimated, and must not stop the cycle or the unload closing it.
             _LOGGER.exception("Could not meter attempt %s", metering.attempt_id)
-            return
-        self._deliveries.record_metered(metered)
-        self._main_coordinator.async_update_listeners()
+            metered = current
+        else:
+            self._deliveries.record_metered(metered)
+
+        growspace = self._main_coordinator.growspaces.get(self._growspace_id)
+        if growspace is not None and settle_attempt_water(
+            growspace, metering.attempt_id, metered.metered_l
+        ):
+            try:
+                self._main_coordinator.async_water_usage_updated(self._growspace_id)
+            except Exception:
+                # Publishing usage must leave pump cleanup and fault handling intact.
+                _LOGGER.exception(
+                    "Could not publish water usage for %s", self._growspace_id
+                )
+        else:
+            self._main_coordinator.async_update_listeners()
 
     def _suppress(
         self,
@@ -2877,7 +2899,13 @@ class BaseIrrigationCoordinator:
                             self._record(
                                 ReliabilityCounter.ESTIMATED_WATER_L, estimated_l
                             )
-                            await self._async_record_pump_water(estimated_l)
+                            await self._async_record_pump_water(
+                                estimated_l,
+                                reference_date=as_local(end_dt).date(),
+                                pending_attempt_id=(
+                                    closed.attempt_id if metering is not None else None
+                                ),
+                            )
 
                     if not event_data.get("fallback"):
                         self._async_spawn_settling_report(

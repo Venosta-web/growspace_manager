@@ -562,6 +562,8 @@ def _make_water_sensor():
         daily_readings=[{"date": "2026-01-12", "liters": 5.0}],
     )
     growspace.environment_config.irrigation_tanks = []
+    growspace.environment_config.flow_meters = []
+    growspace.irrigation_zones = [Mock(id="default")]
     coordinator.growspaces = {"gs1": growspace}
     coordinator.services.growspaces.get_growspace_plants = MagicMock(
         return_value=[Mock(), Mock()]
@@ -631,6 +633,7 @@ def _make_water_sensor_tank_derived(
     env.drain_volume_sensors = []
     env.irrigation_tanks = [Mock(volume_liters=50.0)]
     growspace.environment_config = env
+    growspace.irrigation_zones = [Mock(id="default")]
     coordinator.growspaces = {"gs1": growspace}
     coordinator.services.growspaces.get_growspace_plants = MagicMock(
         return_value=[Mock(), Mock()]
@@ -702,15 +705,13 @@ def test_water_sensor_extra_state_attributes_tank_derived() -> None:
     assert attrs["liters_per_plant_per_day"] == expected
 
 
-def test_water_sensor_stays_tank_derived_when_flow_sensors_configured() -> None:
-    """A configured flow sensor is never read, so it keeps tank mode (#853)."""
-    sensor, coordinator, growspace, _ = _make_water_sensor_tank_derived(
-        tracker_liters_since=99.0
-    )
+def test_water_sensor_prefers_fully_metered_attempts_to_tank() -> None:
+    """A supply meter takes precedence over a qualifying tank (ADR-0064)."""
+    sensor, _, growspace, _ = _make_water_sensor_tank_derived(tracker_liters_since=99.0)
     growspace.environment_config.flow_meters = [FlowMeter("sensor.flow_1", "supply")]
     growspace.water_usage.total_liters = 25.0
 
-    assert sensor.native_value == 99.0 + 25.0
+    assert sensor.native_value == 25.0
 
 
 def test_water_sensor_stays_tank_derived_when_drain_sensors_configured() -> None:

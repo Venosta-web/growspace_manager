@@ -170,9 +170,7 @@ class ViewModelBuilder:
             cycles_today = irr_coord.cycles_today
             volume_dispensed_today = irr_coord.volume_dispensed_today
 
-        # Canonical [[Aggregate Water Use]] for today (ADR-0017): manual +
-        # (tank-derived in tank mode, else pump-estimate). The shared helper owns
-        # all source selection, so this path no longer branches on sensor config.
+        # Use the same Aggregate Water Use figure as the sensor (ADR-0017).
         trackers = self.coordinator.services.growspaces.get_all_trackers_for_growspace(
             growspace_id
         )

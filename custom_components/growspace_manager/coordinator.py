@@ -41,6 +41,7 @@ from .domain.irrigation_zone import migrate_growspace_document
 from .domain.unattributed_activity import (
     DEFAULT_RETENTION_DAYS as DEFAULT_UNATTRIBUTED_RETENTION_DAYS,
 )
+from .domain.water_aggregation import pending_water_attempt_ids, settle_attempt_water
 from .environment_analyzer import EnvironmentAnalyzer
 from .event_bus_pkg import GrowspaceEventBus
 from .grow_run_store import GrowRunStore
@@ -759,6 +760,14 @@ class GrowspaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """
         self.storage_manager.async_schedule_save()
 
+    @callback
+    def async_water_usage_updated(self, growspace_id: str) -> None:
+        """Save settled water usage and publish its projection."""
+        self.async_schedule_save()
+        self.cache.invalidate(growspace_id)
+        self.async_set_updated_data(self.view_model_builder.build_data_property())
+        self._event_bus.fire_growspace_updated()
+
     async def async_save(self) -> None:
         """Save current data to storage.
 
@@ -803,6 +812,19 @@ class GrowspaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.photoperiod_checker.async_stop()
         await self.storage_manager.async_force_save()
 
+    async def _async_restore_attempt_water(self) -> None:
+        """Settle saved estimates whose Metering Windows cannot resume."""
+        for growspace in self.growspaces.values():
+            pending_ids = pending_water_attempt_ids(growspace)
+            if not pending_ids:
+                continue
+            deliveries = await self.deliveries.async_load(growspace.id)
+            metered = {
+                attempt.attempt_id: attempt.metered_l for attempt in deliveries.attempts
+            }
+            for attempt_id in pending_ids:
+                settle_attempt_water(growspace, attempt_id, metered.get(attempt_id))
+
     async def async_load(self) -> None:
         """Load data from persistent storage and initialize the integration.
 
@@ -816,6 +838,7 @@ class GrowspaceCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         This should be called once during integration setup.
         """
         await self.storage_manager.async_load(self.options)
+        await self._async_restore_attempt_water()
         await self.irrigation_safety.async_load()
         await self.reliability.async_load()
         await self.grow_runs.async_load()

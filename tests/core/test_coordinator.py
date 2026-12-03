@@ -17,6 +17,12 @@ import pytest
 from custom_components.growspace_manager.const import DOMAIN, PLANT_STAGES, PlantStage
 from custom_components.growspace_manager.coordinator import GrowspaceCoordinator
 from custom_components.growspace_manager.domain.irrigation_zone import effective_config
+from custom_components.growspace_manager.domain.water_aggregation import (
+    record_daily_water,
+)
+from custom_components.growspace_manager.event_bus_pkg.event_bus import (
+    EVENT_GROWSPACE_UPDATED,
+)
 from custom_components.growspace_manager.exceptions import (
     GrowspaceNotFoundError,
     PlantNotFoundError,
@@ -3005,3 +3011,63 @@ async def test_schedule_save_hands_off_to_storage_without_publishing(
 
     save.assert_called_once_with()
     publish.assert_not_called()
+
+
+@pytest.mark.usefixtures("hass_storage")
+async def test_settled_water_rebuilds_projection_and_schedules_save(
+    hass: HomeAssistant,
+) -> None:
+    coordinator = create_test_coordinator(hass)
+    growspace = await coordinator._growspace_manager.add_growspace("Test GS")
+    record_daily_water(
+        growspace, 2.0, source="pump_estimate", pending_attempt_id="pending"
+    )
+    await coordinator.async_commit()
+    usage = coordinator.data["serialized_growspaces"][growspace.id]["irrigation"][
+        "water_usage"
+    ]
+    assert usage["liters_today"] == 0.0
+    assert usage["daily_readings"] == []
+    events = async_capture_events(hass, EVENT_GROWSPACE_UPDATED)
+
+    record_daily_water(growspace, 1.0, source="metered")
+    with patch.object(coordinator.storage_manager, "async_schedule_save") as schedule:
+        coordinator.async_water_usage_updated(growspace.id)
+    await hass.async_block_till_done()
+
+    usage = coordinator.data["serialized_growspaces"][growspace.id]["irrigation"][
+        "water_usage"
+    ]
+    assert usage["liters_today"] == 1.0
+    assert [row["source"] for row in usage["daily_readings"]] == ["metered"]
+    assert len(events) == 1
+    schedule.assert_called_once()
+
+
+@pytest.mark.usefixtures("hass_storage")
+async def test_loading_settles_pending_estimates_with_saved_meter_evidence(
+    coordinator: GrowspaceCoordinator,
+) -> None:
+    growspace = Growspace(id="gs1", name="Tent")
+    for attempt_id in ("metered", "interrupted"):
+        record_daily_water(
+            growspace, 0.3, source="pump_estimate", pending_attempt_id=attempt_id
+        )
+    config = {"growspaces": {growspace.id: growspace.to_dict()}}
+    metered = MagicMock(attempt_id="metered", metered_l=0.1)
+    deliveries = MagicMock(attempts=[metered])
+
+    with (
+        patch.object(
+            coordinator.storage_manager.config_store, "async_load", return_value=config
+        ),
+        patch.object(coordinator.deliveries, "async_load", return_value=deliveries),
+    ):
+        await coordinator.async_load()
+
+    usage = coordinator.growspaces[growspace.id].water_usage
+    assert usage.total_liters == pytest.approx(0.4)
+    assert [(row["source"], row["liters"]) for row in usage.daily_readings] == [
+        ("metered", 0.1),
+        ("pump_estimate", 0.3),
+    ]
