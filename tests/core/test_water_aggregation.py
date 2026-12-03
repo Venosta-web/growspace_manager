@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
 from custom_components.growspace_manager.domain.water_aggregation import (
     WATER_SOURCE_MANUAL,
     WATER_SOURCE_PUMP_ESTIMATE,
@@ -16,7 +20,11 @@ from custom_components.growspace_manager.models import (
     FlowMeter,
     Growspace,
     IrrigationTank,
+    IrrigationZone,
     WaterUsageData,
+)
+from custom_components.growspace_manager.services.growspace_facade import (
+    GrowspaceFacade,
 )
 
 
@@ -74,11 +82,7 @@ def test_tank_mode_inactive_without_volume():
 
 
 def test_tank_mode_stays_active_when_flow_sensor_configured():
-    """No reading of a flow sensor is ever converted to litres (#853).
-
-    Configuring one must not trade the tank-derived figure for the pump
-    estimate, which is the less accurate of the two.
-    """
+    """Tank-derived measurements remain active independently of aggregation."""
     gs = _growspace(tank_volume=200.0, flow_sensors=["sensor.flow"])
     assert is_tank_derived_mode(gs) is True
 
@@ -89,16 +93,70 @@ def test_tank_mode_stays_active_when_drain_sensor_configured():
     assert is_tank_derived_mode(gs) is True
 
 
-def test_flow_sensor_keeps_the_tank_derived_figure():
-    """The water figure's source does not move when a flow sensor is added (#853)."""
+@pytest.mark.parametrize(
+    ("placements", "source", "today", "cycle"),
+    [
+        ([], "tank_derived", 9.0, 51.0),
+        (["default"], "tank_derived", 9.0, 51.0),
+        (["supply"], "metered", 3.0, 3.0),
+        (["default", "other"], "metered", 3.0, 3.0),
+    ],
+)
+def test_water_source_precedence_with_a_tank(placements, source, today, cycle):
     gs = _growspace(
         tank_volume=200.0,
-        flow_sensors=["sensor.flow"],
-        drain_sensors=["sensor.drain"],
+        total_liters=3.0,
+        daily_readings=[
+            {"date": "2026-06-15", "liters": 1.0, "source": "manual"},
+            {
+                "date": "2026-06-15",
+                "liters": 2.0,
+                "source": "manual",
+                "from_monitored_tank": True,
+            },
+        ],
     )
-    trackers = [_FakeTracker(today=8.0, since=50.0)]
-    figures = compute_growspace_water(gs, trackers, reference_date="2026-06-15")
-    assert figures == WaterUseFigures(today=8.0, cycle=50.0, source="tank_derived")
+    gs.water_usage.monitored_tank_liters = 2.0
+    gs.irrigation_zones.append(IrrigationZone(id="other", name="Other"))
+    gs.environment_config.flow_meters = [
+        FlowMeter(f"sensor.{placement}", placement) for placement in placements
+    ]
+    figures = compute_growspace_water(
+        gs, [_FakeTracker(today=8.0, since=50.0)], reference_date="2026-06-15"
+    )
+    assert figures == WaterUseFigures(today=today, cycle=cycle, source=source)
+    assert is_tank_derived_mode(gs)
+
+
+async def test_metering_switch_carries_prior_attempts_to_midnight_and_cycle_reset():
+    gs = _growspace(tank_volume=200.0)
+    main = MagicMock(growspaces={gs.id: gs}, async_commit=AsyncMock())
+    facade = GrowspaceFacade(main)
+    trackers = [_FakeTracker(today=4.0, since=10.0)]
+    day = "2026-06-15"
+
+    assert compute_growspace_water(gs, trackers, reference_date=day) == WaterUseFigures(
+        today=4.0, cycle=10.0, source="tank_derived"
+    )
+
+    gs.environment_config.flow_meters = [FlowMeter("sensor.flow", "supply")]
+    record_daily_water(gs, 2.0, source="metered", reference_date=day)
+    assert compute_growspace_water(gs, trackers, reference_date=day) == WaterUseFigures(
+        today=2.0, cycle=2.0, source="metered"
+    )
+
+    gs.environment_config.flow_meters = []
+    assert compute_growspace_water(gs, trackers, reference_date=day) == WaterUseFigures(
+        today=6.0, cycle=12.0, source="tank_derived"
+    )
+    assert compute_growspace_water(gs, trackers, reference_date="2026-06-16") == (
+        WaterUseFigures(today=4.0, cycle=12.0, source="tank_derived")
+    )
+
+    await facade.reset_water_tracking(gs.id)
+    assert compute_growspace_water(gs, trackers, reference_date="2026-06-16") == (
+        WaterUseFigures(today=4.0, cycle=10.0, source="tank_derived")
+    )
 
 
 # ── non-tank path: WaterUsageData holds manual + pump (both written through) ──

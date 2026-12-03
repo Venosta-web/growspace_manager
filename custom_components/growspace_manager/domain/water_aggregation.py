@@ -1,19 +1,13 @@
 """Shared water-use aggregation — the single source of truth (ADR-0017).
 
-A growspace receives water three ways, tracked three ways:
+Add manual watering to delivery attempts when the growspace is fully metered
+or has no qualifying tank. Each attempt contributes its meter reading or its
+pump estimate. Otherwise, add tank-derived water and exclude hand watering
+reported from the monitored tank.
 
-* **manual** — explicit watering events; liters supplied by the caller, stored
-  on ``WaterUsageData`` (``total_liters`` + ``daily_readings``).
-* **tank-derived** — inferred from reservoir-level change by ``TankWaterTracker``
-  when the growspace is in Tank-Derived Water Mode.
-* **pump-cycle** — estimated from pump runtime × flow rate, persisted *into*
-  ``WaterUsageData`` write-through with a ``source: "pump_estimate"`` tag, but
-  only when the growspace is **not** in tank mode.
-
-The canonical figure is ``manual + (tank-derived if tank-mode else pump-estimate)``.
-Because the pump estimate is write-gated out of tank mode, ``WaterUsageData`` holds
-manual-only in tank mode and manual+pump otherwise — so this helper only ever adds
-the tank-derived sum on top of ``WaterUsageData``, never the pump path twice.
+Source changes follow ADR-0017's one-time switch. Existing attempt entries
+stay in the active day and cycle until midnight and reset respectively. The
+new source governs writes and tracker inclusion immediately.
 """
 
 from __future__ import annotations
@@ -28,6 +22,7 @@ from homeassistant.util import dt as dt_util
 # Source tags written onto WaterUsageData.daily_readings entries.
 WATER_SOURCE_MANUAL = "manual"
 WATER_SOURCE_PUMP_ESTIMATE = "pump_estimate"
+WATER_SOURCE_METERED = "metered"
 
 
 def _trim_daily_readings(growspace: Growspace) -> None:
@@ -35,11 +30,19 @@ def _trim_daily_readings(growspace: Growspace) -> None:
     usage = growspace.water_usage
     daily = usage.daily_readings
     daily.sort(key=lambda reading: reading.get("date", ""))
-    dates = sorted({reading.get("date", "") for reading in daily})
+    dates = sorted(
+        {
+            reading.get("date", "")
+            for reading in daily
+            if "pending_attempt_id" not in reading
+        }
+    )
     if len(dates) > usage.max_daily_readings:
         keep = set(dates[-usage.max_daily_readings :])
         usage.daily_readings = [
-            reading for reading in daily if reading.get("date") in keep
+            reading
+            for reading in daily
+            if "pending_attempt_id" in reading or reading.get("date") in keep
         ]
 
 
@@ -57,8 +60,7 @@ class WaterUseFigures:
 
     ``today`` is liters since local midnight; ``cycle`` is liters since
     ``cycle_start_date``. ``source`` names the winning measurement source
-    (``"tank_derived"`` or ``"measured"`` — the latter being manual + pump
-    held together in ``WaterUsageData``).
+    (``"tank_derived"``, ``"metered"``, or ``"measured"`` for the fallback).
     """
 
     today: float
@@ -72,6 +74,7 @@ def record_daily_water(
     *,
     source: str,
     reference_date: str | None = None,
+    pending_attempt_id: str | None = None,
 ) -> None:
     """Write ``liters`` into WaterUsageData, tagged by ``source`` (ADR-0017).
 
@@ -80,20 +83,36 @@ def record_daily_water(
     manual event on the same day stay distinguishable), then enforces the
     rolling window. Shared by the manual watering path and the pump-cycle path.
     """
-    if liters <= 0:
+    if liters < 0 or (
+        liters == 0 and pending_attempt_id is None and source != WATER_SOURCE_METERED
+    ):
         return
     if reference_date is None:
         reference_date = dt_util.now().date().isoformat()
 
     usage = growspace.water_usage
-    usage.total_liters = round(usage.total_liters + liters, 3)
-
     daily = usage.daily_readings
+    if pending_attempt_id is not None:
+        # Keep the estimate durable without publishing it. A lower settled
+        # reading would otherwise look like a reset of the increasing sensor.
+        daily.append(
+            {
+                "date": reference_date,
+                "liters": round(liters, 3),
+                "source": source,
+                "pending_attempt_id": pending_attempt_id,
+            }
+        )
+        _trim_daily_readings(growspace)
+        return
+
+    usage.total_liters = round(usage.total_liters + liters, 3)
     for reading in daily:
         if (
             reading.get("date") == reference_date
             and reading.get("source") == source
             and "watering_id" not in reading
+            and "pending_attempt_id" not in reading
         ):
             reading["liters"] = round(reading.get("liters", 0.0) + liters, 3)
             break
@@ -103,6 +122,36 @@ def record_daily_water(
         )
 
     _trim_daily_readings(growspace)
+
+
+def settle_attempt_water(
+    growspace: Growspace, attempt_id: str, metered_l: float | None
+) -> bool:
+    """Replace one pending estimate on its original day, within the same cycle."""
+    usage = growspace.water_usage
+    for index, reading in enumerate(usage.daily_readings):
+        if reading.get("pending_attempt_id") != attempt_id:
+            continue
+        usage.daily_readings.pop(index)
+        record_daily_water(
+            growspace,
+            float(reading["liters"]) if metered_l is None else metered_l,
+            source=WATER_SOURCE_PUMP_ESTIMATE
+            if metered_l is None
+            else WATER_SOURCE_METERED,
+            reference_date=reading["date"],
+        )
+        return True
+    return False
+
+
+def pending_water_attempt_ids(growspace: Growspace) -> list[str]:
+    """Return attempts whose water has not yet been added to the aggregate."""
+    return [
+        reading["pending_attempt_id"]
+        for reading in growspace.water_usage.daily_readings
+        if "pending_attempt_id" in reading
+    ]
 
 
 def record_hand_watering(
@@ -138,14 +187,17 @@ def record_hand_watering(
     _trim_daily_readings(growspace)
 
 
-def is_tank_derived_mode(growspace: Growspace) -> bool:
-    """Return True when reservoir-level inference is the measurement source.
+def is_fully_metered(growspace: Growspace) -> bool:
+    """Return whether the supply or every irrigation zone has a flow meter."""
+    placements = {meter.placement for meter in growspace.environment_config.flow_meters}
+    return bool(placements) and (
+        "supply" in placements
+        or all(zone.id in placements for zone in growspace.irrigation_zones)
+    )
 
-    Active when at least one tank has ``volume_liters`` configured.
-    Configured ``flow_meters`` and ``drain_volume_sensors`` play no part yet: no
-    reading of either is converted to litres, so letting them switch this off
-    traded the tank figure for the Pump-Cycle Water Estimate (#853).
-    """
+
+def is_tank_derived_mode(growspace: Growspace) -> bool:
+    """Return whether a configured tank can measure water from its level."""
     return any(
         tank.volume_liters is not None
         for tank in growspace.environment_config.irrigation_tanks
@@ -161,6 +213,7 @@ def _water_usage_today(
             float(reading.get("liters", 0.0))
             for reading in growspace.water_usage.daily_readings
             if reading.get("date") == reference_date
+            and "pending_attempt_id" not in reading
             and not (exclude_monitored_tank and reading.get("from_monitored_tank"))
         ),
         2,
@@ -183,8 +236,10 @@ def compute_growspace_water(
         reference_date = dt_util.now().date().isoformat()
 
     usage = growspace.water_usage
-    tracker_list = list(trackers)
-    if is_tank_derived_mode(growspace) and tracker_list:
+    fully_metered = is_fully_metered(growspace)
+    use_tank = not fully_metered and is_tank_derived_mode(growspace)
+    tracker_list = list(trackers) if use_tank else []
+    if tracker_list:
         usage_today = _water_usage_today(
             growspace, reference_date, exclude_monitored_tank=True
         )
@@ -192,21 +247,19 @@ def compute_growspace_water(
         cycle_start = usage.cycle_start_date or None
         tank_today = sum(t.get_total_liters_today() for t in tracker_list)
         tank_cycle = sum(t.get_total_liters_since(cycle_start) for t in tracker_list)
-        # Manual lives in WaterUsageData; pump estimates are write-gated out of
-        # tank mode, so adding usage_* here adds manual only (per ADR-0017).
+        # Prior attempt writes are retained across a source change, as in ADR-0017.
         return WaterUseFigures(
             today=round(tank_today + usage_today, 2),
             cycle=round(tank_cycle + usage_cycle, 2),
             source="tank_derived",
         )
 
-    tank_mode = is_tank_derived_mode(growspace)
     return WaterUseFigures(
         today=_water_usage_today(
-            growspace, reference_date, exclude_monitored_tank=tank_mode
+            growspace, reference_date, exclude_monitored_tank=use_tank
         ),
         cycle=round(
-            usage.total_liters - (usage.monitored_tank_liters if tank_mode else 0), 2
+            usage.total_liters - (usage.monitored_tank_liters if use_tank else 0), 2
         ),
-        source="measured",
+        source=WATER_SOURCE_METERED if fully_metered else "measured",
     )

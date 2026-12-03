@@ -170,8 +170,7 @@ class WaterUsageSensor(CoordinatorEntity[GrowspaceCoordinator], SensorEntity):
     def _compute_water(self, growspace: Growspace) -> WaterUseFigures:
         """Aggregate canonical water use via the shared helper (ADR-0017).
 
-        Delegates all source selection (manual + tank-derived-or-pump) to
-        ``compute_growspace_water``; the sensor no longer branches itself.
+        ``compute_growspace_water`` applies the metered, tank and pump precedence.
         """
         trackers = self.coordinator.services.growspaces.get_all_trackers_for_growspace(
             self._growspace_id

@@ -229,14 +229,16 @@ class GrowspaceViewModelBuilder:
             else None
         )
 
-        water_usage = (
-            {
-                **growspace.water_usage.to_dict(),
-                **({"liters_today": liters_today} if liters_today is not None else {}),
-            }
-            if getattr(growspace, "water_usage", None)
-            else None
-        )
+        water_usage = None
+        if getattr(growspace, "water_usage", None):
+            water_usage = growspace.water_usage.to_dict()
+            water_usage["daily_readings"] = [
+                reading
+                for reading in water_usage["daily_readings"]
+                if "pending_attempt_id" not in reading
+            ]
+            if liters_today is not None:
+                water_usage["liters_today"] = liters_today
 
         energy_tracking = (
             growspace.energy_tracking.to_dict()

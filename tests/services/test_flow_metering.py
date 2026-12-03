@@ -27,6 +27,11 @@ from custom_components.growspace_manager.domain.delivery_attempt import (
     MeterAbsence,
     MeterEvidence,
 )
+from custom_components.growspace_manager.domain.water_aggregation import (
+    WaterUseFigures,
+    compute_growspace_water,
+    record_daily_water,
+)
 from custom_components.growspace_manager.flow_metering import start_metering
 from custom_components.growspace_manager.irrigation_coordinator import (
     IrrigationCoordinator,
@@ -36,6 +41,11 @@ from custom_components.growspace_manager.models import (
     FlowMeter,
     Growspace,
     IrrigationConfig,
+    IrrigationTank,
+    IrrigationZone,
+)
+from custom_components.growspace_manager.services.growspace_facade import (
+    GrowspaceFacade,
 )
 from homeassistant.const import STATE_UNAVAILABLE
 from homeassistant.core import HomeAssistant, ServiceCall
@@ -150,12 +160,34 @@ def _zone_growspace() -> Growspace:
     return _growspace(FlowMeter(ZONE_METER, "default"))
 
 
+@pytest.mark.parametrize(
+    ("tank_present", "all_zones_metered", "count_attempt"),
+    [
+        (False, True, True),
+        (False, False, True),
+        (True, True, True),
+        (True, False, False),
+    ],
+)
 async def test_a_cumulative_meter_meters_the_shot_after_its_tail(
-    hass: HomeAssistant, clock: FrozenDateTimeFactory, mid_shot: list[Any]
+    hass: HomeAssistant,
+    clock: FrozenDateTimeFactory,
+    mid_shot: list[Any],
+    tank_present: bool,
+    all_zones_metered: bool,
+    count_attempt: bool,
 ) -> None:
     hass.states.async_set(ZONE_METER, "100.0", CUMULATIVE)
     mid_shot.append(lambda: hass.states.async_set(ZONE_METER, "100.2", CUMULATIVE))
-    coordinator = await _start(hass, _zone_growspace())
+    growspace = _zone_growspace()
+    if not all_zones_metered:
+        growspace.irrigation_zones.append(IrrigationZone(id="other", name="Other"))
+    if tank_present:
+        growspace.environment_config.irrigation_tanks.append(
+            IrrigationTank(sensor_entity="sensor.tank", volume_liters=50)
+        )
+        hass.states.async_set("sensor.tank", "80")
+    coordinator = await _start(hass, growspace)
 
     await _shot(hass, coordinator)
     # The end-of-run total arrives 5 s after OFF was read back.
@@ -167,12 +199,99 @@ async def test_a_cumulative_meter_meters_the_shot_after_its_tail(
 
     attempt = _only(coordinator)
     assert attempt.metered_l == pytest.approx(0.35)
+    expected_readings = (
+        [{"date": "2026-11-28", "liters": 0.35, "source": "metered"}]
+        if count_attempt
+        else []
+    )
+    assert growspace.water_usage.daily_readings == expected_readings
+    assert growspace.water_usage.total_liters == pytest.approx(
+        0.35 if count_attempt else 0
+    )
     assert attempt.meter == MeterEvidence(ZONE_METER, "cumulative_total", "L")
     assert attempt.evidence == "metered"
     assert attempt.departure == "within"
     assert attempt.charged_l == pytest.approx(0.35)
     assert coordinator.volume_dispensed_today == pytest.approx(0.35)
     assert coordinator._metering_tail is None
+
+
+@pytest.mark.parametrize(
+    ("reset_during_tail", "trim_previous_day", "today", "cycle", "final_readings"),
+    [
+        (
+            False,
+            False,
+            0.0,
+            0.2,
+            [{"date": "2026-11-28", "liters": 0.2, "source": "metered"}],
+        ),
+        (True, False, 0.0, 0.0, []),
+        (
+            False,
+            True,
+            1.0,
+            1.2,
+            [{"date": "2026-11-29", "liters": 1.0, "source": "manual"}],
+        ),
+    ],
+)
+async def test_metered_tail_crossing_midnight_keeps_its_day_unless_reset(
+    hass: HomeAssistant,
+    clock: FrozenDateTimeFactory,
+    reset_during_tail: bool,
+    trim_previous_day: bool,
+    today: float,
+    cycle: float,
+    final_readings: list[dict[str, Any]],
+) -> None:
+    clock.move_to(datetime.fromisoformat("2026-11-28T23:59:10+00:00"))
+    hass.states.async_set(ZONE_METER, "100.0", CUMULATIVE)
+    growspace = _zone_growspace()
+    growspace.water_usage.max_daily_readings = 1
+    coordinator = await _start(hass, growspace)
+    await _shot(hass, coordinator)
+
+    if reset_during_tail:
+        await GrowspaceFacade(coordinator._main_coordinator).reset_water_tracking(
+            growspace.id
+        )
+    await _after(hass, clock, 10)
+    if trim_previous_day:
+        record_daily_water(growspace, 1.0, source="manual")
+    hass.states.async_set(ZONE_METER, "100.2", CUMULATIVE)
+    await _after(hass, clock, 60)
+
+    assert _only(coordinator).metered_l == pytest.approx(0.2)
+    assert compute_growspace_water(growspace, []) == WaterUseFigures(
+        today=today, cycle=cycle, source="metered"
+    )
+    assert growspace.water_usage.daily_readings == final_readings
+
+
+async def test_a_zero_meter_measurement_replaces_a_nonzero_estimate(
+    hass: HomeAssistant, clock: FrozenDateTimeFactory
+) -> None:
+    hass.states.async_set(ZONE_METER, "100.0", CUMULATIVE)
+    growspace = _zone_growspace()
+    coordinator = await _start(hass, growspace)
+    await _shot(hass, coordinator)
+    assert compute_growspace_water(growspace, []) == WaterUseFigures(
+        today=0.0, cycle=0.0, source="metered"
+    )
+    coordinator._main_coordinator.async_water_usage_updated.assert_not_called()
+    await _after(hass, clock, 5)
+    hass.states.async_set(ZONE_METER, "100.0", CUMULATIVE)
+    await _after(hass, clock, 60)
+
+    coordinator._main_coordinator.async_water_usage_updated.assert_called_once_with(
+        growspace.id
+    )
+    assert _only(coordinator).metered_l == 0.0
+    assert growspace.water_usage.total_liters == 0.0
+    assert growspace.water_usage.daily_readings == [
+        {"date": "2026-11-28", "liters": 0.0, "source": "metered"}
+    ]
 
 
 async def test_a_meter_reading_more_than_the_estimate_raises_the_cap(
@@ -222,6 +341,9 @@ async def test_a_cumulative_meter_silent_after_off_is_stale(
     assert attempt.metered_l is None
     assert attempt.meter is not None
     assert attempt.meter.absence is MeterAbsence.STALE
+    assert coordinator.growspace.water_usage.daily_readings == [
+        {"date": "2026-11-28", "liters": 0.3, "source": "pump_estimate"}
+    ]
     assert attempt.evidence == "estimated"
     assert attempt.charged_l == pytest.approx(0.3)
 
@@ -380,8 +502,12 @@ async def test_a_growspace_without_a_meter_stays_estimated(
     assert coordinator._metering_tail is None
 
 
+@pytest.mark.parametrize("publish_error", [None, RuntimeError("projection failed")])
 async def test_off_never_read_back_reads_nothing(
-    hass: HomeAssistant, clock: FrozenDateTimeFactory, mid_shot: list[Any]
+    hass: HomeAssistant,
+    clock: FrozenDateTimeFactory,
+    mid_shot: list[Any],
+    publish_error: RuntimeError | None,
 ) -> None:
     hass.states.async_set(ZONE_METER, "100.0", CUMULATIVE)
     mid_shot.append(lambda: hass.states.async_set(ZONE_METER, "100.3", CUMULATIVE))
@@ -389,9 +515,16 @@ async def test_off_never_read_back_reads_nothing(
 
     with (
         patch.object(coordinator, "_async_command_off", AsyncMock(return_value=False)),
-        patch.object(coordinator, "_async_off_unconfirmed", AsyncMock()),
+        patch.object(coordinator, "_async_off_unconfirmed", AsyncMock()) as off_fault,
+        patch.object(
+            coordinator._main_coordinator,
+            "async_water_usage_updated",
+            side_effect=publish_error,
+        ),
     ):
         await _shot(hass, coordinator)
+
+    off_fault.assert_awaited_once()
 
     attempt = _only(coordinator)
     assert attempt.off_confirmed_at is None
