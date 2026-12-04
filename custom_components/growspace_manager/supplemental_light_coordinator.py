@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import time
 from typing import TYPE_CHECKING, Any
 
@@ -38,6 +39,21 @@ if TYPE_CHECKING:
     from .models.supplemental_light import SupplementalLight
 
 _NO_MAIN_CYCLE = "A valid managed main-light cycle is required."
+
+
+@dataclass(frozen=True, slots=True)
+class _RunDecision:
+    """Where the clock is against a light's windows, and whether it may run."""
+
+    period: LightPeriod | None
+    in_window: bool
+    warnings: list[str]
+    ineligible: str | None
+
+    @property
+    def running(self) -> bool:
+        """Inside a window and eligible."""
+        return self.in_window and self.ineligible is None
 
 
 class SupplementalLightCoordinator:
@@ -178,11 +194,12 @@ class SupplementalLightCoordinator:
 
     def _should_run(
         self, light: SupplementalLight, now: datetime, cycle: tuple[int, int] | None
-    ) -> tuple[LightPeriod | None, bool, list[str], str | None]:
+    ) -> _RunDecision:
         """Decide in one place whether ``light`` is on: in a window and eligible."""
-        period, running, warnings = self._period(light, now, cycle)
-        ineligible = self._ineligibility(light, now)
-        return period, running and ineligible is None, warnings, ineligible
+        period, in_window, warnings = self._period(light, now, cycle)
+        return _RunDecision(
+            period, in_window, warnings, self._ineligibility(light, now)
+        )
 
     def _reported_state(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)
@@ -205,7 +222,9 @@ class SupplementalLightCoordinator:
         cycle = self._cycle(now)
         lights = []
         for light in self._growspace.supplemental_lights:
-            period, running, warnings, ineligible = self._should_run(light, now, cycle)
+            decision = self._should_run(light, now, cycle)
+            period, running = decision.period, decision.running
+            ineligible = decision.ineligible
             state = self._reported_state(light.entity_id)
             reason = (
                 "Supplemental Light is disabled."
@@ -227,9 +246,11 @@ class SupplementalLightCoordinator:
                     "light": light.to_dict(),
                     "state": state,
                     "active": running,
+                    # Inside a window while held off reads apart from "next".
+                    "in_window": decision.in_window,
                     "window": period.resolve(cycle[0]) if period and cycle else None,
                     "reason": reason,
-                    "warnings": warnings,
+                    "warnings": decision.warnings,
                 }
             )
         return {
@@ -267,7 +288,7 @@ class SupplementalLightCoordinator:
         state = self._reported_state(entity)
         now = dt_util.now()
         # A Plant that stops qualifying ends an active window at once.
-        _, running, _, _ = self._should_run(light, now, self._cycle(now))
+        running = self._should_run(light, now, self._cycle(now)).running
         if state not in (STATE_ON, STATE_OFF):
             return
         if running == (state == STATE_ON):

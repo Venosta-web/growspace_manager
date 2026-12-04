@@ -516,6 +516,7 @@ async def test_status_names_why_an_enabled_light_is_idle(
         assert (await _save(client))["success"]
     freezer.move_to(datetime(2026, 1, 12, 13, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
     assert reason() == "Outside the scheduled windows."
+    assert not controller.status()["lights"][0]["in_window"]
 
     hass.states.async_set(ENTITY, "unavailable")
     assert reason() == "Output is unavailable."
@@ -752,6 +753,8 @@ async def test_stage_requirement_gates_on_every_live_plant(
         assert hass.states.get(ENTITY).state == "off"
         current = await status()
         assert not current["active"]
+        # Held off inside its window, not waiting for the next one.
+        assert current["in_window"]
         assert current["window"] == {"start": "07:00", "end": "09:00"}
         assert current["reason"] == (
             "Plant at row 1, col 3 is on flower day 6; "
