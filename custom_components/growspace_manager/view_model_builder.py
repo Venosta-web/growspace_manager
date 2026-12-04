@@ -18,6 +18,7 @@ from .domain.irrigation_zone import effective_config, effective_strategy
 from .domain.plant_metrics import count_live_plants
 from .domain.stage import StageDays
 from .domain.tank_pump_disagreement import TankPumpDisagreement
+from .domain.unattributed_flow import UnattributedFlow
 from .domain.water_aggregation import compute_growspace_water
 from .irrigation_program_progression import resolve_program_position
 from .models import Plant
@@ -203,9 +204,10 @@ class ViewModelBuilder:
         )
 
         # Calibration evidence (ADR-0064 item 13): each zone's Calibration
-        # Confidence and the Tank–Pump Disagreement. A growspace without an
-        # irrigation coordinator has no attempts, so every zone is Unverified
-        # and there is nothing to compare.
+        # Confidence, the Tank–Pump Disagreement and each meter's Unattributed
+        # Flow. A growspace without an irrigation coordinator has no attempts
+        # and reads no meter, so every zone is Unverified, there is nothing to
+        # compare, and every meter has no day.
         serialized["calibration"] = (
             irr_coord.calibration_payload()
             if irr_coord is not None and hasattr(irr_coord, "calibration_payload")
@@ -213,6 +215,9 @@ class ViewModelBuilder:
                 "zones": calibration_zones_view(growspace, ()),
                 "tank_pump_disagreement": TankPumpDisagreement().view(
                     dt_util.now().date()
+                ),
+                "unattributed_flow": UnattributedFlow().view(
+                    growspace.environment_config.flow_meters, dt_util.now().date()
                 ),
             }
         )

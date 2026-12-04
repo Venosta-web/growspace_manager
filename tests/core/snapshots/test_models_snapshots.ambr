@@ -479,6 +479,7 @@
       'vpd_sensors': list([
       ]),
     }),
+    'external_main_light_schedule': None,
     'growspace_type': 'veg',
     'humidifier_config': dict({
     }),

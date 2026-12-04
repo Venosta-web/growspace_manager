@@ -25,6 +25,10 @@ The same file carries the growspace's calibration evidence, the Tank–Pump
 Disagreement (ADR-0064 item 9). It is never enforced, so it never holds
 anything either: a malformed record is started afresh rather than failed
 closed, and it is saved in the batch like a close.
+
+So does each meter's Unattributed Flow (ADR-0064 item 10), for the same reason:
+it is shown and never enforced. It moves with every meter report, so it is
+kept in memory as it is read and handed to the batch on the minute tick.
 """
 
 from __future__ import annotations
@@ -53,6 +57,7 @@ from .domain.delivery_attempt import (
     with_suppression,
 )
 from .domain.tank_pump_disagreement import TankPumpDisagreement
+from .domain.unattributed_flow import DayFlow, UnattributedFlow
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -100,6 +105,9 @@ class GrowspaceDeliveries:
             tuple[date, tuple[DeliveryAttempt, ...], DispensedVolume] | None
         ) = None
         self.calibration = TankPumpDisagreement()
+        self.unattributed_flow = UnattributedFlow()
+        # The Unattributed Flow as last handed to a save.
+        self._unattributed_saved = self.unattributed_flow
         self.unreadable = False
         self.unreadable_since: str | None = None
         self.loaded = False
@@ -127,6 +135,10 @@ class GrowspaceDeliveries:
                 return
             self.attempts = self._decode(data)
             self.calibration = self._decode_calibration(data.get("calibration"))
+            self.unattributed_flow = self._decode_unattributed_flow(
+                data.get("unattributed_flow")
+            )
+            self._unattributed_saved = self.unattributed_flow
             self._left_open = {
                 attempt.attempt_id for attempt in self.attempts if attempt.is_open
             }
@@ -167,6 +179,19 @@ class GrowspaceDeliveries:
                 self.growspace_id,
             )
             return TankPumpDisagreement()
+
+    def _decode_unattributed_flow(self, data: Any) -> UnattributedFlow:
+        """Read the Unattributed Flow, or start it afresh; it holds nothing."""
+        if data is None:
+            return UnattributedFlow()
+        try:
+            return UnattributedFlow.from_dict(data)
+        except TypeError, ValueError:
+            _LOGGER.warning(
+                "Unattributed Flow of growspace %s is unreadable; it starts again",
+                self.growspace_id,
+            )
+            return UnattributedFlow()
 
     def _fail_closed(self) -> None:
         self.unreadable = True
@@ -232,6 +257,7 @@ class GrowspaceDeliveries:
         document = {
             "growspace_id": self.growspace_id,
             "calibration": self.calibration.as_dict(),
+            "unattributed_flow": self.unattributed_flow.as_dict(),
         }
         length = len(self._compression_prefix)
         if length and self.attempts[:length] == self._compression_prefix:
@@ -400,6 +426,18 @@ class GrowspaceDeliveries:
         if calibration == self.calibration:
             return
         self.calibration = calibration
+        self._delay_save()
+
+    def add_unattributed_flow(self, entity_id: str, flow: tuple[DayFlow, ...]) -> None:
+        """Add what a meter read outside its windows, in memory until the next tick."""
+        self.unattributed_flow = self.unattributed_flow.added(entity_id, flow)
+
+    def keep_unattributed_flow(self, today: date) -> None:
+        """Age out the days past the 7 kept, and save in the next batch when it moved."""
+        self.unattributed_flow = self.unattributed_flow.kept(today)
+        if self.unattributed_flow == self._unattributed_saved:
+            return
+        self._unattributed_saved = self.unattributed_flow
         self._delay_save()
 
     def left_open(self, output: str | None = None) -> list[DeliveryAttempt]:

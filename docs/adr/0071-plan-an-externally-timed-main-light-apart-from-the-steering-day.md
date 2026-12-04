@@ -1,0 +1,7 @@
+# Plan an externally timed main light apart from the steering day
+
+A grower whose main light runs on its own timer enters its planned lights-on and lights-off times in Growlights as an External Main-Light Schedule, so Supplemental Light Windows can be anchored without Growspace Manager controlling that light. The two times span one cycle from lights-on to the next lights-off, crossing local midnight when lights-off is earlier on the clock; equal times are refused because they name no cycle. Whenever Growspace Manager controls the main light, its managed schedule supplies the anchors and the planned times are kept but unused, so a grower can hand the light back and forth without re-entering them.
+
+The schedule is stored beside the Supplemental Lights rather than in the growspace's Light Cycle, which ADR-0057 keeps one per growspace and ADR-0004 splits into configured and detected lights-on. Writing it into `lights_on_time` would silently move the crop-steering day, Vision Checkup timing and the Light Leak Guard's dark period from a Supplemental Lights editor, and the Light Cycle has no lights-off fact to put the other time in. The cost is that a grower may enter lights-on twice; unifying them is a separate decision about what the steering day should follow.
+
+A change to the planned times is persisted and reconciled at once. Windows the new cycle inverts or no longer contains are skipped and explained on the status rather than refused, as ADR-0069 does for a managed schedule change, so the valid windows keep running.

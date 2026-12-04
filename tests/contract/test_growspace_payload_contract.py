@@ -35,6 +35,9 @@ from custom_components.growspace_manager.domain.tank_pump_disagreement import (
     DayVerdict,
     TankPumpDisagreement,
 )
+from custom_components.growspace_manager.domain.unattributed_flow import (
+    UnattributedFlow,
+)
 from custom_components.growspace_manager.domain.zone_edit import (
     edited_zones,
     probe_documents,
@@ -903,6 +906,12 @@ async def _build_contract_payload(hass: HomeAssistant) -> dict[str, object]:
     _ = north.control_measurement
     north._response_watch.unresponsive_since = datetime(2026, 8, 11, 12, tzinfo=UTC)
     irrigation._deliveries.calibration = _raised_disagreement()
+    # The supply meter read water outside its shots on two days; the zone
+    # meter read none it could not attribute, so its days are empty.
+    irrigation._deliveries.unattributed_flow = UnattributedFlow().added(
+        "sensor.contract_irrigation_flow",
+        ((date(2026, 8, 10), 0.84), (date(2026, 8, 11), 0.125)),
+    )
     # One zone Verified and one Disputed, so both stages and a numeric median
     # ratio reach the wire.
     irrigation._deliveries.attempts.extend(
@@ -987,6 +996,17 @@ async def test_growspace_payload_contract(
         {"entity_id": "sensor.contract_zone_flow", "placement": "default"},
     ]
     assert "irrigation_flow_sensors" not in payload["environment"]
+    assert payload["calibration"]["unattributed_flow"] == [
+        {
+            "entity_id": "sensor.contract_irrigation_flow",
+            "placement": "supply",
+            "days": [
+                {"date": "2026-08-10", "unattributed_l": 0.84},
+                {"date": "2026-08-11", "unattributed_l": 0.125},
+            ],
+        },
+        {"entity_id": "sensor.contract_zone_flow", "placement": "default", "days": []},
+    ]
 
     if pytestconfig.getoption("regenerate_contract_fixture"):
         FIXTURE_PATH.parent.mkdir(parents=True, exist_ok=True)

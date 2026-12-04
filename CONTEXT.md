@@ -363,6 +363,10 @@ A recurring interval whose start and end are each a signed number of minutes fro
 The optional rule shared by all of one [[Supplemental Light]]'s windows: a [[Current Stage]] and optional inclusive lower and upper bounds on [[Current Stage Age]], in days or weeks (day 0 is the stage's [[Effective Date]]; week 1 is days 1–7). The light is eligible only while every live Plant in the growspace satisfies it (dry and cure Plants are ignored, and are not selectable stages); a growspace with no live Plant, a Plant in another stage, and a Plant in [[Unknown Stage]] all make it ineligible, and the status names the first offending Plant. Ineligibility ends an active window at once while automation has control. See ADR-0072.
 _Avoid_: stage gate, stage filter
 
+**External Main-Light Schedule**
+The planned lights-on and lights-off times of a main light that runs on its own timer, entered in Growlights so [[Supplemental Light Window]]s have anchors without Growspace Manager controlling that light. Its cycle runs from lights-on to the next lights-off and may cross local midnight. While Growspace Manager controls the main light the managed schedule supplies the anchors instead. It never moves the growspace's Light Cycle; see ADR-0071.
+_Avoid_: manual light schedule, timer schedule
+
 **HarvestMetrics**
 Final-outcome snapshot values recorded at the point of harvest: `wet_weight`, `dry_weight`, `trim_weight`, `thc_percentage`, `cbd_percentage`, `terpene_profile`. These are single snapshots, not time-series. Do not add in-progress drying observations here.
 

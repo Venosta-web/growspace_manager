@@ -13,7 +13,12 @@ from homeassistant.helpers import config_validation as cv
 from ..const import DOMAIN
 from ..domain.supplemental_light_eligibility import REQUIREMENT_STAGES
 from ..exceptions import CoordinatorNotReadyError
-from ..models.supplemental_light import LightAnchor, StageAgeUnit, SupplementalLight
+from ..models.supplemental_light import (
+    ExternalMainLightSchedule,
+    LightAnchor,
+    StageAgeUnit,
+    SupplementalLight,
+)
 from ._common import WS_MSG_USER, WSCommand
 
 if TYPE_CHECKING:
@@ -24,6 +29,12 @@ if TYPE_CHECKING:
 
 _GET = f"{DOMAIN}/get_supplemental_lights"
 _SAVE = f"{DOMAIN}/save_supplemental_light"
+_SAVE_SCHEDULE = f"{DOMAIN}/save_external_main_light_schedule"
+_CLOCK = vol.All(str, vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
+_SCHEDULE = vol.Any(
+    None,
+    {vol.Required("lights_on_time"): _CLOCK, vol.Required("lights_off_time"): _CLOCK},
+)
 _OUTPUT = vol.All(cv.entity_id, vol.Match(r"^(light|switch)\."))
 _ENDPOINT = {
     vol.Required("anchor"): vol.In([anchor.value for anchor in LightAnchor]),
@@ -66,19 +77,34 @@ def _get(
     return _controller(coordinator, msg["growspace_id"]).status()
 
 
+def _require_admin(msg: dict[str, Any]) -> None:
+    if not msg[WS_MSG_USER].is_admin:
+        raise ServiceValidationError(
+            "Only an administrator can change Supplemental Lights "
+            "or the planned main-light times."
+        )
+
+
 async def _save(
     _hass: HomeAssistant, coordinator: GrowspaceCoordinator, msg: dict[str, Any]
 ) -> dict[str, Any]:
-    if not msg[WS_MSG_USER].is_admin:
-        raise ServiceValidationError(
-            "Only an administrator can change Supplemental Lights."
-        )
+    _require_admin(msg)
     light = SupplementalLight.from_dict(msg["light"]) if "light" in msg else None
     original = msg.get("original_entity")
     if light is None and original is None:
         raise ValueError("Choose a Supplemental Light to delete.")
     return await _controller(coordinator, msg["growspace_id"]).async_save(
         original, light, msg["release_anyway"]
+    )
+
+
+async def _save_schedule(
+    _hass: HomeAssistant, coordinator: GrowspaceCoordinator, msg: dict[str, Any]
+) -> None:
+    _require_admin(msg)
+    raw = msg["schedule"]
+    await _controller(coordinator, msg["growspace_id"]).async_save_external_schedule(
+        ExternalMainLightSchedule.from_dict(raw) if raw is not None else None
     )
 
 
@@ -101,6 +127,18 @@ COMMANDS = [
                 vol.Optional("light"): _LIGHT,
                 vol.Optional("original_entity"): _OUTPUT,
                 vol.Optional("release_anyway", default=False): bool,
+            }
+        ),
+        actor=True,
+    ),
+    WSCommand(
+        _SAVE_SCHEDULE,
+        _save_schedule,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): _SAVE_SCHEDULE,
+                vol.Required("growspace_id"): str,
+                vol.Required("schedule"): _SCHEDULE,
             }
         ),
         actor=True,

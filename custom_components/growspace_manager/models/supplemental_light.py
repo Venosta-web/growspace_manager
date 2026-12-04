@@ -58,3 +58,11 @@ class SupplementalLight(BaseModel):
     enabled: bool
     windows: list[SupplementalLightWindow]
     stage_requirement: StageRequirement | None = None
+
+
+@dataclass(slots=True)
+class ExternalMainLightSchedule(BaseModel):
+    """Planned local ``HH:MM`` times of a main light that runs on its own timer."""
+
+    lights_on_time: str
+    lights_off_time: str

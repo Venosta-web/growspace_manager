@@ -24,7 +24,9 @@ from .domain.supplemental_light_eligibility import ineligibility, requirement_pr
 from .domain.supplemental_light_schedule import (
     DAY_MINUTES,
     LightPeriod,
+    MainLightCycle,
     current_or_next_period,
+    external_cycle,
     resolve_windows,
 )
 from .exceptions import GrowspaceNotFoundError
@@ -36,9 +38,12 @@ if TYPE_CHECKING:
 
     from .coordinator import GrowspaceCoordinator
     from .models import Growspace
-    from .models.supplemental_light import SupplementalLight
+    from .models.supplemental_light import ExternalMainLightSchedule, SupplementalLight
 
-_NO_MAIN_CYCLE = "A valid managed main-light cycle is required."
+_NO_MAIN_CYCLE = (
+    "A main-light cycle is required: configure a managed main light "
+    "or its planned lights-on and lights-off times."
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -132,13 +137,23 @@ class SupplementalLightCoordinator:
             self.hass, self.async_reconcile(), "supplemental_light_reconcile"
         )
 
-    def _cycle(self, now: datetime) -> tuple[int, int] | None:
+    def _main_light_managed(self) -> bool:
+        env = self._growspace.environment_config
+        return env.growlight_config.enabled and bool(
+            env.growlight_entities or env.growlight_ac_infinity_devices
+        )
+
+    def _cycle(self, now: datetime) -> MainLightCycle | None:
+        """Anchor on the managed schedule, else on the externally planned times."""
         space = self._growspace
         env = space.environment_config
-        if not env.growlight_config.enabled or not (
-            env.growlight_entities or env.growlight_ac_infinity_devices
-        ):
-            return None
+        if not self._main_light_managed():
+            schedule = space.external_main_light_schedule
+            try:
+                return external_cycle(schedule) if schedule else None
+            except ValueError:
+                # Only a hand-edited store can hold a time the WebSocket refuses.
+                return None
         try:
             start = time.fromisoformat(space.light_cycle.lights_on_time)
         except ValueError:
@@ -152,7 +167,7 @@ class SupplementalLightCoordinator:
         )
         if not 0 < duration <= DAY_MINUTES:
             return None
-        return start.hour * 60 + start.minute, duration
+        return MainLightCycle(start.hour * 60 + start.minute, duration)
 
     def _ownership_problem(self, light: SupplementalLight) -> str | None:
         entry = er.async_get(self.hass).async_get(light.entity_id)
@@ -193,7 +208,7 @@ class SupplementalLightCoordinator:
         )
 
     def _should_run(
-        self, light: SupplementalLight, now: datetime, cycle: tuple[int, int] | None
+        self, light: SupplementalLight, now: datetime, cycle: MainLightCycle | None
     ) -> _RunDecision:
         """Decide in one place whether ``light`` is on: in a window and eligible."""
         period, in_window, warnings = self._period(light, now, cycle)
@@ -206,13 +221,12 @@ class SupplementalLightCoordinator:
         return state.state if state is not None else "unavailable"
 
     def _period(
-        self, light: SupplementalLight, now: datetime, cycle: tuple[int, int] | None
+        self, light: SupplementalLight, now: datetime, cycle: MainLightCycle | None
     ) -> tuple[LightPeriod | None, bool, list[str]]:
         if cycle is None:
             return None, False, []
-        start, duration = cycle
-        periods, reasons = resolve_windows(light.windows, duration)
-        elapsed = (now.hour * 60 + now.minute - start) % DAY_MINUTES
+        periods, reasons = resolve_windows(light.windows, cycle.duration_minutes)
+        elapsed = (now.hour * 60 + now.minute - cycle.start_minute) % DAY_MINUTES
         period, running = current_or_next_period(periods, elapsed)
         return period, running, reasons
 
@@ -248,17 +262,25 @@ class SupplementalLightCoordinator:
                     "active": running,
                     # Inside a window while held off reads apart from "next".
                     "in_window": decision.in_window,
-                    "window": period.resolve(cycle[0]) if period and cycle else None,
+                    "window": (
+                        period.resolve(cycle.start_minute) if period and cycle else None
+                    ),
                     "reason": reason,
                     "warnings": decision.warnings,
                 }
             )
+        schedule = self._growspace.external_main_light_schedule
         return {
             "cycle": (
-                {"start_minute": cycle[0], "duration_minutes": cycle[1]}
+                {
+                    "start_minute": cycle.start_minute,
+                    "duration_minutes": cycle.duration_minutes,
+                }
                 if cycle
                 else None
             ),
+            "main_light_managed": self._main_light_managed(),
+            "external_main_light_schedule": schedule.to_dict() if schedule else None,
             "lights": lights,
         }
 
@@ -403,9 +425,34 @@ class SupplementalLightCoordinator:
         cycle = self._cycle(dt_util.now())
         if cycle is None:
             raise ValueError(_NO_MAIN_CYCLE)
-        _, reasons = resolve_windows(light.windows, cycle[1])
+        _, reasons = resolve_windows(light.windows, cycle.duration_minutes)
         if reasons:
             raise ValueError(" ".join(reasons))
+
+    async def async_save_external_schedule(
+        self, schedule: ExternalMainLightSchedule | None
+    ) -> None:
+        """Persist the planned main-light times and follow them at once.
+
+        Windows the new cycle inverts are skipped and explained by the status
+        rather than refused here, so the valid windows keep running.
+        """
+        if schedule is not None and external_cycle(schedule) is None:
+            raise ValueError("Planned main lights-off must differ from lights-on.")
+        async with lighting_assignment_lock(self.hass):
+            space = self.coordinator.growspaces.get(self.growspace_id)
+            if space is None:
+                raise GrowspaceNotFoundError(
+                    f"Growspace {self.growspace_id} not found."
+                )
+            previous = space.external_main_light_schedule
+            space.external_main_light_schedule = schedule
+            try:
+                await self.coordinator.services.save()
+            except Exception:
+                space.external_main_light_schedule = previous
+                raise
+        await self.async_reconcile()
 
     async def async_release_all(self) -> None:
         """Switch off assigned outputs before their growspace is removed."""
