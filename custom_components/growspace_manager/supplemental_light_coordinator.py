@@ -19,6 +19,7 @@ from .actuator_driver import async_confirm_state, resolve_actuator_driver
 from .const import DOMAIN
 from .domain.light_schedule import resolve_photoperiod_hours
 from .domain.manual_override import Subsystem
+from .domain.supplemental_light_eligibility import ineligibility, requirement_problem
 from .domain.supplemental_light_schedule import (
     DAY_MINUTES,
     LightPeriod,
@@ -162,6 +163,15 @@ class SupplementalLightCoordinator:
             return "Growspace automation is stopped."
         return None
 
+    def _ineligibility(self, light: SupplementalLight, now: datetime) -> str | None:
+        """Explain why the growspace's Plants do not admit ``light`` today."""
+        if light.stage_requirement is None:
+            return None
+        plants = self.coordinator.services.growspaces.get_growspace_plants(
+            self.growspace_id
+        )
+        return ineligibility(light.stage_requirement, plants, observed_on=now.date())
+
     def _reported_state(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)
         return state.state if state is not None else "unavailable"
@@ -184,6 +194,8 @@ class SupplementalLightCoordinator:
         lights = []
         for light in self._growspace.supplemental_lights:
             period, running, warnings = self._period(light, now, cycle)
+            ineligible = self._ineligibility(light, now)
+            running = running and ineligible is None
             state = self._reported_state(light.entity_id)
             reason = (
                 "Supplemental Light is disabled."
@@ -195,7 +207,7 @@ class SupplementalLightCoordinator:
             if reason is None and cycle is None:
                 reason = _NO_MAIN_CYCLE
             if reason is None:
-                reason = self._command_errors.get(light.entity_id)
+                reason = self._command_errors.get(light.entity_id) or ineligible
             if reason is None and not running:
                 reason = (
                     "Outside the scheduled windows." if period else "No valid windows."
@@ -245,6 +257,8 @@ class SupplementalLightCoordinator:
         state = self._reported_state(entity)
         now = dt_util.now()
         _, running, _ = self._period(light, now, self._cycle(now))
+        # A Plant that stops qualifying ends an active window at once.
+        running = running and self._ineligibility(light, now) is None
         if state not in (STATE_ON, STATE_OFF):
             return
         if running == (state == STATE_ON):
@@ -333,6 +347,10 @@ class SupplementalLightCoordinator:
             old is not None and not light.enabled and light.entity_id == old.entity_id
         )
         if not disabling and (problem := self._ownership_problem(light)):
+            raise ValueError(problem)
+        if light.stage_requirement is not None and (
+            problem := requirement_problem(light.stage_requirement)
+        ):
             raise ValueError(problem)
         if any(
             item is not old and item.entity_id == light.entity_id

@@ -1,7 +1,7 @@
 """Exercise Supplemental Lights from the WebSocket editor to a HA output."""
 
 from collections.abc import AsyncIterator
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -18,7 +18,7 @@ from custom_components.growspace_manager.domain.environment_patch import (
 )
 from custom_components.growspace_manager.domain.manual_override import Subsystem
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
-from custom_components.growspace_manager.models import GrowLightConfig, Growspace
+from custom_components.growspace_manager.models import GrowLightConfig, Growspace, Plant
 from custom_components.growspace_manager.models.supplemental_light import (
     SupplementalLight,
 )
@@ -228,7 +228,7 @@ async def test_release_requires_explicit_choice_on_failure(
             assert not growspace.supplemental_lights
         else:
             assert [light.to_dict() for light in growspace.supplemental_lights] == [
-                change["light"]
+                {**change["light"], "stage_requirement": None}
             ]
 
 
@@ -677,4 +677,203 @@ async def test_an_assigned_control_is_never_driven_but_can_be_retired(
         )
         assert result["result"]["release_required"] is None
     assert hass.states.get(control).state == "on"
+    assert not growspace.supplemental_lights
+
+
+FLOWER_DAYS_7_21 = {"stage": "flower", "unit": "days", "min_age": 7, "max_age": 21}
+
+
+def _plant(position: int, today: date, *stints: tuple[str, int]) -> Plant:
+    """A Plant at column ``position`` whose stints began N days before ``today``."""
+    starts = [
+        (stage, (today - timedelta(days=ago)).isoformat()) for stage, ago in stints
+    ]
+    plant = Plant(
+        plant_id=f"plant-{position}",
+        growspace_id="tent",
+        col=position,
+        stage=stints[-1][0],
+        stage_history=[
+            {"stage": stage, "start": start, "end": end}
+            for (stage, start), (_, end) in zip(
+                starts, [*starts[1:], ("", None)], strict=True
+            )
+        ],
+    )
+    for stage, start in starts:
+        setattr(plant, f"{stage}_start", start)
+    return plant
+
+
+def _flowering(position: int, today: date, day: int) -> Plant:
+    return _plant(position, today, ("veg", day + 30), ("flower", day))
+
+
+async def _publish(hass: HomeAssistant, coordinator: GrowspaceCoordinator) -> None:
+    """Notify listeners the way every committed Plant move or transition does."""
+    coordinator.async_update_listeners()
+    await hass.async_block_till_done()
+
+
+async def test_stage_requirement_gates_on_every_live_plant(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Moves, transitions and an emptied growspace each re-decide eligibility."""
+    _, coordinator, growspace = tent
+    today = date(2026, 1, 12)
+    plants = [_flowering(1, today, 10), _flowering(2, today, 21)]
+    coordinator.services.growspaces.get_growspace_plants.return_value = plants
+
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+
+        async def status() -> dict[str, Any]:
+            result = await _command(client, "get_supplemental_lights")
+            assert result["success"], result
+            return result["result"]["lights"][0]
+
+        saved = await _save(
+            client,
+            light_patch={
+                "windows": WINDOWS[:1],
+                "stage_requirement": {"stage": "flower", "min_age": 7, "max_age": 21},
+            },
+        )
+        assert saved["success"], saved
+        assert hass.states.get(ENTITY).state == "on"
+        current = await status()
+        assert current["light"]["stage_requirement"] == FLOWER_DAYS_7_21
+        assert current["active"]
+        assert current["reason"] is None
+
+        # A younger Plant moves in: the active window ends at once.
+        plants.append(_flowering(3, today, 6))
+        await _publish(hass, coordinator)
+        assert hass.states.get(ENTITY).state == "off"
+        current = await status()
+        assert not current["active"]
+        assert current["window"] == {"start": "07:00", "end": "09:00"}
+        assert current["reason"] == (
+            "Plant at row 1, col 3 is on flower day 6; "
+            "this light requires flower days 7–21."
+        )
+
+        plants.pop()
+        await _publish(hass, coordinator)
+        assert hass.states.get(ENTITY).state == "on"
+
+        # A Reveg re-enters veg and the stage no longer matches.
+        plants[0] = _plant(1, today, ("veg", 50), ("flower", 10), ("veg", 0))
+        await _publish(hass, coordinator)
+        assert hass.states.get(ENTITY).state == "off"
+        assert (await status())["reason"].startswith("Plant at row 1, col 1 is in veg;")
+
+        plants.clear()
+        await _publish(hass, coordinator)
+        assert hass.states.get(ENTITY).state == "off"
+        assert (await status())["reason"] == (
+            "The growspace has no plants; this light requires flower days 7–21."
+        )
+
+
+async def test_an_age_boundary_admits_the_light_at_local_midnight(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Week 2 begins on day 8, which arrives on the minute tick at midnight."""
+    _, coordinator, growspace = tent
+    growspace.light_cycle.lights_on_time = "18:00:00"
+    overnight = [
+        {
+            "start": {"anchor": "lights_on", "offset_minutes": 300},
+            "end": {"anchor": "lights_on", "offset_minutes": 420},
+        }
+    ]
+    coordinator.services.growspaces.get_growspace_plants.return_value = [
+        _flowering(1, date(2026, 1, 13), 8)
+    ]
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 23, 59, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        saved = await _save(
+            client,
+            light_patch={
+                "windows": overnight,
+                "stage_requirement": {"stage": "flower", "unit": "weeks", "min_age": 2},
+            },
+        )
+        assert saved["success"], saved
+    assert hass.states.get(ENTITY).state == "off"
+
+    freezer.tick(timedelta(minutes=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "on"
+
+
+async def test_startup_and_override_respect_the_stage_requirement(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Startup switches an ineligible light off; an override keeps it untouched."""
+    _, coordinator, growspace = tent
+    today = date(2026, 1, 12)
+    plants = [_flowering(1, today, 10)]
+    coordinator.services.growspaces.get_growspace_plants.return_value = plants
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        saved = await _save(
+            client,
+            light_patch={"windows": WINDOWS[:1], "stage_requirement": FLOWER_DAYS_7_21},
+        )
+        assert saved["success"], saved
+    assert hass.states.get(ENTITY).state == "on"
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+
+    # Restored from storage with a seedling in the tent: off on startup.
+    controller.unload()
+    coordinator._data_repository.add_growspace(Growspace.from_dict(growspace.to_dict()))
+    plants.append(_plant(2, today, ("seedling", 2)))
+    await controller.async_setup()
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "off"
+
+    # While the grower holds the lights, eligibility never switches them.
+    plants.pop()
+    await coordinator.irrigation_safety.async_set_override(
+        growspace.id, Subsystem.LIGHTS, timedelta(hours=1), None
+    )
+    await _publish(hass, coordinator)
+    assert hass.states.get(ENTITY).state == "off"
+    await coordinator.irrigation_safety.async_clear_override(
+        growspace.id, Subsystem.LIGHTS, None
+    )
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "on"
+
+
+@pytest.mark.parametrize(
+    ("requirement", "message"),
+    [
+        (
+            {"stage": "flower", "min_age": 9, "max_age": 8},
+            "minimum stage age must not exceed the maximum",
+        ),
+        ({"stage": "bloom"}, "stage"),
+        ({"stage": "flower", "min_age": -1}, "min_age"),
+        ({"stage": "flower", "unit": "months"}, "unit"),
+    ],
+)
+async def test_an_unsatisfiable_stage_requirement_is_refused(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    requirement: dict[str, Any],
+    message: str,
+) -> None:
+    """Nothing is stored when the requirement could never be met."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        result = await _save(client, light_patch={"stage_requirement": requirement})
+    assert not result["success"]
+    assert message in result["error"]["message"]
     assert not growspace.supplemental_lights
