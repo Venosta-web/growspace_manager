@@ -93,7 +93,7 @@ def test_week_one_covers_days_one_to_seven(day: int, eligible: bool) -> None:
 def test_an_empty_growspace_is_ineligible() -> None:
     """Nobody to light means no light, whatever the requirement allows."""
     reason = ineligibility(StageRequirement(stage="veg"), [], observed_on=TODAY)
-    assert reason == "The growspace has no plants; this light requires veg."
+    assert reason == "The growspace has no live plants; this light requires veg."
 
 
 def test_stage_re_entry_starts_a_new_count() -> None:
@@ -138,4 +138,14 @@ def test_requirement_problem_rejects_inverted_bounds() -> None:
     )
     assert (
         requirement_problem(StageRequirement(stage="veg", min_age=4, max_age=4)) is None
+    )
+
+
+def test_harvested_plants_neither_gate_nor_satisfy_the_light() -> None:
+    """Dry and cure Plants are not live: they are ignored, never counted."""
+    drying = _plant(("flower", 60), ("dry", 3), position=2)
+    requirement = StageRequirement(stage="flower")
+    assert ineligibility(requirement, [_flower(10), drying], observed_on=TODAY) is None
+    assert ineligibility(requirement, [drying], observed_on=TODAY) == (
+        "The growspace has no live plants; this light requires flower."
     )

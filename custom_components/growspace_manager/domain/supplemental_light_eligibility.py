@@ -3,8 +3,9 @@
 A Stage Requirement is shared by all of a light's windows. It is answered by
 [[Current Stage Age]] through [[Current Stage Resolution]], so a Plant that
 re-enters a stage starts a new count, and a Plant whose history cannot be
-trusted reads as Unknown Stage and never qualifies. Every Plant must qualify,
-and an empty growspace never does: there is nobody to light.
+trusted reads as Unknown Stage and never qualifies. Every live Plant must
+qualify (dry and cure Plants are harvested and ignored), and a growspace with
+no live Plant never does: there is nobody to light.
 """
 
 from __future__ import annotations
@@ -15,6 +16,16 @@ from ..models.supplemental_light import StageAgeUnit, StageRequirement
 from ..utils import days_to_week
 from .current_stage import resolve_stage_and_age
 from .plant_lifecycle import LifecycleStage
+from .plant_metrics import NON_LIVE_STAGES
+
+# Dry and cure Plants are harvested: they are never lit and never gate a light.
+REQUIREMENT_STAGES: tuple[LifecycleStage, ...] = (
+    LifecycleStage.SEEDLING,
+    LifecycleStage.CLONE,
+    LifecycleStage.MOTHER,
+    LifecycleStage.VEG,
+    LifecycleStage.FLOWER,
+)
 
 if TYPE_CHECKING:
     from collections.abc import Sequence
@@ -85,8 +96,9 @@ def ineligibility(
     first offending Plant, in grid order, is named and the rest are counted.
     """
     wanted = describe_requirement(requirement)
+    plants = [plant for plant in plants if str(plant.stage) not in NON_LIVE_STAGES]
     if not plants:
-        return f"The growspace has no plants; this light requires {wanted}."
+        return f"The growspace has no live plants; this light requires {wanted}."
     offences = [
         offence
         for plant in sorted(plants, key=lambda plant: (plant.row, plant.col))

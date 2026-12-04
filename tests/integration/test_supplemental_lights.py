@@ -772,7 +772,7 @@ async def test_stage_requirement_gates_on_every_live_plant(
         await _publish(hass, coordinator)
         assert hass.states.get(ENTITY).state == "off"
         assert (await status())["reason"] == (
-            "The growspace has no plants; this light requires flower days 7–21."
+            "The growspace has no live plants; this light requires flower days 7–21."
         )
 
 
@@ -859,6 +859,7 @@ async def test_startup_and_override_respect_the_stage_requirement(
             "minimum stage age must not exceed the maximum",
         ),
         ({"stage": "bloom"}, "stage"),
+        ({"stage": "dry"}, "stage"),
         ({"stage": "flower", "min_age": -1}, "min_age"),
         ({"stage": "flower", "unit": "months"}, "unit"),
     ],

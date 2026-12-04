@@ -11,7 +11,7 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from ..const import DOMAIN
-from ..domain.plant_lifecycle import KNOWN_STAGES
+from ..domain.supplemental_light_eligibility import REQUIREMENT_STAGES
 from ..exceptions import CoordinatorNotReadyError
 from ..models.supplemental_light import LightAnchor, StageAgeUnit, SupplementalLight
 from ._common import WS_MSG_USER, WSCommand
@@ -31,7 +31,7 @@ _ENDPOINT = {
 }
 _STAGE_AGE = vol.Any(None, vol.All(int, vol.Range(min=0, max=3650)))
 _STAGE_REQUIREMENT = {
-    vol.Required("stage"): vol.In([stage.value for stage in KNOWN_STAGES]),
+    vol.Required("stage"): vol.In([stage.value for stage in REQUIREMENT_STAGES]),
     vol.Optional("unit", default=StageAgeUnit.DAYS.value): vol.In(
         [unit.value for unit in StageAgeUnit]
     ),

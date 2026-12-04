@@ -360,7 +360,7 @@ An output assigned to one growspace to provide additional light during its confi
 A recurring interval whose start and end are each a signed number of minutes from planned main lights-on or lights-off in the same cycle. One Supplemental Light can have several windows in a cycle.
 
 **Stage Requirement**
-The optional rule shared by all of one [[Supplemental Light]]'s windows: a [[Current Stage]] and optional inclusive lower and upper bounds on [[Current Stage Age]], in days or weeks (day 0 is the stage's [[Effective Date]]; week 1 is days 1–7). The light is eligible only while every Plant in the growspace satisfies it; an empty growspace, a Plant in another stage, and a Plant in [[Unknown Stage]] all make it ineligible, and the status names the first offending Plant. Ineligibility ends an active window at once while automation has control. See ADR-0072.
+The optional rule shared by all of one [[Supplemental Light]]'s windows: a [[Current Stage]] and optional inclusive lower and upper bounds on [[Current Stage Age]], in days or weeks (day 0 is the stage's [[Effective Date]]; week 1 is days 1–7). The light is eligible only while every live Plant in the growspace satisfies it (dry and cure Plants are ignored, and are not selectable stages); a growspace with no live Plant, a Plant in another stage, and a Plant in [[Unknown Stage]] all make it ineligible, and the status names the first offending Plant. Ineligibility ends an active window at once while automation has control. See ADR-0072.
 _Avoid_: stage gate, stage filter
 
 **HarvestMetrics**

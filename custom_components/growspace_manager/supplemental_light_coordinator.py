@@ -127,7 +127,7 @@ class SupplementalLightCoordinator:
             start = time.fromisoformat(space.light_cycle.lights_on_time)
         except ValueError:
             return None
-        plants = self.coordinator.services.growspaces.get_growspace_plants(space.id)
+        plants = self._plants()
         duration = round(
             resolve_photoperiod_hours(
                 plants, env.veg_day_hours, env.flower_day_hours, now.date()
@@ -167,10 +167,22 @@ class SupplementalLightCoordinator:
         """Explain why the growspace's Plants do not admit ``light`` today."""
         if light.stage_requirement is None:
             return None
-        plants = self.coordinator.services.growspaces.get_growspace_plants(
+        return ineligibility(
+            light.stage_requirement, self._plants(), observed_on=now.date()
+        )
+
+    def _plants(self) -> list[Any]:
+        return self.coordinator.services.growspaces.get_growspace_plants(
             self.growspace_id
         )
-        return ineligibility(light.stage_requirement, plants, observed_on=now.date())
+
+    def _should_run(
+        self, light: SupplementalLight, now: datetime, cycle: tuple[int, int] | None
+    ) -> tuple[LightPeriod | None, bool, list[str], str | None]:
+        """Decide in one place whether ``light`` is on: in a window and eligible."""
+        period, running, warnings = self._period(light, now, cycle)
+        ineligible = self._ineligibility(light, now)
+        return period, running and ineligible is None, warnings, ineligible
 
     def _reported_state(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)
@@ -193,9 +205,7 @@ class SupplementalLightCoordinator:
         cycle = self._cycle(now)
         lights = []
         for light in self._growspace.supplemental_lights:
-            period, running, warnings = self._period(light, now, cycle)
-            ineligible = self._ineligibility(light, now)
-            running = running and ineligible is None
+            period, running, warnings, ineligible = self._should_run(light, now, cycle)
             state = self._reported_state(light.entity_id)
             reason = (
                 "Supplemental Light is disabled."
@@ -256,9 +266,8 @@ class SupplementalLightCoordinator:
         entity = light.entity_id
         state = self._reported_state(entity)
         now = dt_util.now()
-        _, running, _ = self._period(light, now, self._cycle(now))
         # A Plant that stops qualifying ends an active window at once.
-        running = running and self._ineligibility(light, now) is None
+        _, running, _, _ = self._should_run(light, now, self._cycle(now))
         if state not in (STATE_ON, STATE_OFF):
             return
         if running == (state == STATE_ON):
