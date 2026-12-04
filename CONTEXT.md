@@ -347,7 +347,7 @@ The read path's single rule for reporting a Plant's [[Cultivation Band]] and [[C
 _Avoid_: growth stage, granular stage, flower band
 
 **Current Stage Age Gating**
-The rule that a "day N of a stage" question is answered by [[Current Stage Age]], never by [[Lifetime Stage Days]]. Nutrient-preset `min_days_in_stage` eligibility and timed-notification day-of-stage triggers both read the current open interval, so a Plant on its second veg stint after a Reveg is evaluated on days since that Reveg. A day-of-stage trigger has no answer at all while the Plant is in a different stage, and stays silent rather than firing off a stint the Plant has already left.
+The rule that a "day N of a stage" question is answered by [[Current Stage Age]], never by [[Lifetime Stage Days]]. Nutrient-preset `min_days_in_stage` eligibility, timed-notification day-of-stage triggers and a Supplemental Light's [[Stage Requirement]] all read the current open interval, so a Plant on its second veg stint after a Reveg is evaluated on days since that Reveg. A day-of-stage trigger has no answer at all while the Plant is in a different stage, and stays silent rather than firing off a stint the Plant has already left.
 _Avoid_: days in stage, stage days
 
 **Photoperiod Flip**
@@ -358,6 +358,10 @@ An output assigned to one growspace to provide additional light during its confi
 
 **Supplemental Light Window**
 A recurring interval whose start and end are each a signed number of minutes from planned main lights-on or lights-off in the same cycle. One Supplemental Light can have several windows in a cycle.
+
+**Stage Requirement**
+The optional rule shared by all of one [[Supplemental Light]]'s windows: a [[Current Stage]] and optional inclusive lower and upper bounds on [[Current Stage Age]], in days or weeks (day 0 is the stage's [[Effective Date]]; week 1 is days 1–7). The light is eligible only while every live Plant in the growspace satisfies it (dry and cure Plants are ignored, and are not selectable stages); a growspace with no live Plant, a Plant in another stage, and a Plant in [[Unknown Stage]] all make it ineligible, and the status names the first offending Plant. Ineligibility ends an active window at once while automation has control. See ADR-0072.
+_Avoid_: stage gate, stage filter
 
 **External Main-Light Schedule**
 The planned lights-on and lights-off times of a main light that runs on its own timer, entered in Growlights so [[Supplemental Light Window]]s have anchors without Growspace Manager controlling that light. Its cycle runs from lights-on to the next lights-off and may cross local midnight. While Growspace Manager controls the main light the managed schedule supplies the anchors instead. It never moves the growspace's Light Cycle; see ADR-0071.
