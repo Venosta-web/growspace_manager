@@ -37,6 +37,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and the meter named when the ratio looks like a unit mix-up. A growspace with
   one zone sees no zone named in it. A zone a meter sees no longer gets the
   tank-sourced proposal. Apply writes that zone's rate.
+- **Unattributed Flow**: every configured flow meter is read all the time,
+  and water it measures outside every Metering Window of its own (a leak, a
+  siphon, mains pressure behind a master valve, or a person at the pump) is
+  kept as a daily per-meter `unattributed_l` for 7 days in the growspace's
+  delivery store. The supply meter's own windows are every attempt's, a zone
+  meter's only its zone's, so a zone meter reading while another zone runs
+  shows a valve letting by. It is in the growspace's
+  `calibration.unattributed_flow`, and it is never in Dispensed Volume or
+  Aggregate Water Use, never alerted on and never holds an attempt. A supply
+  switched on by hand stays an Unexpected On. Nothing is guessed: what a
+  meter reads while it is unavailable, and since the last save before a
+  restart, is not counted.
 
 - **Reopening a Finalized Grow Run**: an administrator can return a
   Finalized Run to Completed with `reopen_grow_run`, giving a reason. The

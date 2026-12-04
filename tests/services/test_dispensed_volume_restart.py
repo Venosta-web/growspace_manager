@@ -1033,6 +1033,7 @@ async def test_an_admin_acknowledgement_starts_the_record_again(
             "streak": 0,
             "days": [],
         },
+        "unattributed_flow": {"days": []},
     }
     assert safety.ledger[-1]["action"] == "acknowledge"
     assert safety.ledger[-1]["fault_id"] == DELIVERY_RECORD_UNREADABLE

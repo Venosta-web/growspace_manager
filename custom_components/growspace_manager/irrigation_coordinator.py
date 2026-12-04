@@ -127,6 +127,7 @@ from .domain.tank_pump_disagreement import (
     qualifying_tanks,
     tank_consumed_l,
 )
+from .domain.unattributed_flow import DayFlow
 from .domain.unknown_tank_level import UnknownTankLevel
 from .domain.water_aggregation import (
     WATER_SOURCE_PUMP_ESTIMATE,
@@ -137,7 +138,7 @@ from .domain.water_aggregation import (
 )
 from .domain.zone_edit import probe_documents, resolve_zone
 from .exceptions import GrowspaceError
-from .flow_metering import AttemptMetering, start_metering
+from .flow_metering import AttemptMetering, UnattributedFlowWatch, start_metering
 from .irrigation_safety_store import IrrigationSafetyStore
 from .models import (
     Growspace,
@@ -266,6 +267,11 @@ class BaseIrrigationCoordinator:
         # The last shot's Metering Window while its tail runs (ADR-0064): its
         # meters are still read until the tail ends or the next ON command.
         self._metering_tail: AttemptMetering | None = None
+        # Every configured meter, read for what it sees outside its own
+        # Metering Windows (ADR-0064 item 10). Only the supply's is used.
+        self._unattributed_flow = UnattributedFlowWatch(
+            hass, self._add_unattributed_flow
+        )
 
     def register_zone_runtime(self, runtime: BaseIrrigationCoordinator) -> None:
         """Attach a zone to this supply's arbitration and lifecycle."""
@@ -1368,6 +1374,7 @@ class BaseIrrigationCoordinator:
             )
         if self._supply is not self:
             return
+        self._follow_unattributed_flow()
         store = self._safety_store
         if store is not None and self._supply._cancel_override_listener is None:
             self._supply._cancel_override_listener = store.add_override_listener(
@@ -1709,6 +1716,7 @@ class BaseIrrigationCoordinator:
                 self._supply._finish_metering(
                     self._supply._metering_tail, next_on_commanded_at=utcnow()
                 )
+            self._supply._unattributed_flow.stop()
         _LOGGER.debug(
             "Cancelled all irrigation listeners for growspace %s", self._growspace_id
         )
@@ -1993,6 +2001,7 @@ class BaseIrrigationCoordinator:
         now = utcnow()
         today = as_local(now).date()
         growspace = self.growspace
+        self._follow_unattributed_flow()
         tanks, record, transition = self._calibration_now(today)
         messages = [record.message(transition, today)] if transition else []
         if any(
@@ -2051,7 +2060,32 @@ class BaseIrrigationCoordinator:
                 self.growspace, self._supply._deliveries.attempts
             ),
             "tank_pump_disagreement": record.view(today),
+            "unattributed_flow": self._supply._deliveries.unattributed_flow.view(
+                self.growspace.environment_config.flow_meters, today
+            ),
         }
+
+    def _add_unattributed_flow(self, entity_id: str, flow: tuple[DayFlow, ...]) -> None:
+        """Keep what a meter read outside its windows in the delivery store."""
+        self._supply._deliveries.add_unattributed_flow(entity_id, flow)
+
+    @callback
+    def _follow_unattributed_flow(self) -> None:
+        """Read the configured meters up to now, and keep their 7 days.
+
+        Evidence only (ADR-0064 item 10): nothing that goes wrong here may stop
+        the tick that follows the moisture sensor.
+        """
+        now = utcnow()
+        try:
+            watch = self._supply._unattributed_flow
+            watch.follow(self.growspace.environment_config.flow_meters)
+            watch.advance(now)
+            self._supply._deliveries.keep_unattributed_flow(as_local(now).date())
+        except Exception:
+            _LOGGER.exception(
+                "Could not follow the flow meters of growspace %s", self._growspace_id
+            )
 
     def tank_diagnostics(self) -> list[dict[str, Any]]:
         """Report every configured tank, including sensors without a valid reading."""
@@ -2367,7 +2401,7 @@ class BaseIrrigationCoordinator:
         wrong reading one may stop the shot it reads.
         """
         try:
-            return start_metering(
+            metering = start_metering(
                 self.hass, self.growspace.environment_config.flow_meters, attempt
             )
         except Exception:
@@ -2375,6 +2409,10 @@ class BaseIrrigationCoordinator:
                 "Could not open the Metering Window of %s", attempt.attempt_id
             )
             return None
+        if metering is not None:
+            # From here until it is metered, what its meters read is the attempt's.
+            self._supply._unattributed_flow.window_of(metering)
+        return metering
 
     @callback
     def _cut_metering_tail(self, at: datetime) -> None:
