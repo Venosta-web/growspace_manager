@@ -42,7 +42,7 @@ from .irrigation import (
     LightCycle,
 )
 from .irrigation_zone import IMPLICIT_ZONE_ID, IrrigationZone
-from .supplemental_light import SupplementalLight
+from .supplemental_light import ExternalMainLightSchedule, SupplementalLight
 
 __all__ = [
     "ENVIRONMENT_FIELD_OWNERSHIP",
@@ -765,6 +765,9 @@ class Growspace(BaseModel):
     humidifier_config: dict[str, Any] = field(default_factory=dict)
     light_cycle: LightCycle = field(default_factory=LightCycle)
     supplemental_lights: list[SupplementalLight] = field(default_factory=list)
+    # Anchors Supplemental Light Windows only while Growspace Manager does not
+    # control the main light; see [[External Main-Light Schedule]].
+    external_main_light_schedule: ExternalMainLightSchedule | None = None
     growspace_type: GrowspaceType = field(default=GrowspaceType.FLOWER)
     setup_preset: str | None = None
     # Offered Setup Modules, stamped by a Setup Preset (domain/setup_preset.py).
