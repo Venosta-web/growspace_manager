@@ -58,6 +58,7 @@ from custom_components.growspace_manager.models import (
     CirculationFanConfig,
     EnvironmentConfig,
     ExhaustFanConfig,
+    FlowMeter,
     Growspace,
     IrrigationConfig,
 )
@@ -295,6 +296,42 @@ async def test_a_pump_switched_on_by_hand_alerts_and_holds_automatic_irrigation(
     assert tent.state() == (ControllerState.READY, None)
     assert tent.ledger("override_detected_cleared")[0]["output"] == PUMP
     assert len(notices["dismiss"]) == 1
+
+
+async def test_a_pump_run_by_hand_stays_an_unexpected_on_and_its_water_unattributed(
+    hass: HomeAssistant,
+) -> None:
+    """The meter's reading is Unattributed Flow; the alert is the Unexpected On's (#906)."""
+    meter = "sensor.supply_total"
+    hass.states.async_set(
+        meter,
+        "10.0",
+        {
+            "device_class": "water",
+            "state_class": "total_increasing",
+            "unit_of_measurement": "L",
+        },
+    )
+    tent = await _tent(hass, "unattributed")
+    tent.growspace.environment_config.flow_meters = [FlowMeter(meter, "supply")]
+    await tent.start()
+
+    await tent.pump.person("on")
+    hass.states.async_set(
+        meter,
+        "12.5",
+        hass.states.get(meter).attributes,  # type: ignore[union-attr]
+    )
+    await tent.pump.person("off")
+
+    [row] = tent.ledger("unexpected_on")
+    assert (row["output"], row["response"]) == (PUMP, "alert")
+    assert tent.attempts() == []
+    [flow] = tent.irrigation.calibration_payload()["unattributed_flow"]
+    assert [day["unattributed_l"] for day in flow["days"]] == [2.5]
+    tent.irrigation.async_cancel_listeners()
+    tent.store.async_stop_overrides()
+    await hass.async_block_till_done()
 
 
 async def test_a_cycle_of_our_own_is_not_unexpected(tent: Tent) -> None:

@@ -44,6 +44,27 @@
       "raised_on": "2026-08-10",
       "state": "raised"
     },
+    "unattributed_flow": [
+      {
+        "days": [
+          {
+            "date": "2026-08-10",
+            "unattributed_l": 0.84
+          },
+          {
+            "date": "2026-08-11",
+            "unattributed_l": 0.125
+          }
+        ],
+        "entity_id": "sensor.contract_irrigation_flow",
+        "placement": "supply"
+      },
+      {
+        "days": [],
+        "entity_id": "sensor.contract_zone_flow",
+        "placement": "default"
+      }
+    ],
     "zones": [
       {
         "evidence_count": 5,
