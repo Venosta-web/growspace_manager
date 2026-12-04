@@ -1,14 +1,36 @@
 """Resolve supplemental windows on the same local clock as the main lights."""
 
 from dataclasses import dataclass
+from datetime import time
 
 from ..models.supplemental_light import (
+    ExternalMainLightSchedule,
     LightAnchor,
     LightWindowEndpoint,
     SupplementalLightWindow,
 )
 
 DAY_MINUTES = 24 * 60
+
+
+@dataclass(frozen=True, slots=True)
+class MainLightCycle:
+    """One main-light cycle every window endpoint resolves against."""
+
+    start_minute: int
+    duration_minutes: int
+
+
+def external_cycle(schedule: ExternalMainLightSchedule) -> MainLightCycle | None:
+    """Span planned lights-on to the next planned lights-off, across midnight."""
+
+    def minute_of_day(value: str) -> int:
+        clock = time.fromisoformat(value)
+        return clock.hour * 60 + clock.minute
+
+    start = minute_of_day(schedule.lights_on_time)
+    duration = (minute_of_day(schedule.lights_off_time) - start) % DAY_MINUTES
+    return MainLightCycle(start, duration) if duration else None
 
 
 @dataclass(frozen=True, slots=True, order=True)

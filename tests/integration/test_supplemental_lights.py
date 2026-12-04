@@ -20,6 +20,7 @@ from custom_components.growspace_manager.domain.manual_override import Subsystem
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
 from custom_components.growspace_manager.models import GrowLightConfig, Growspace
 from custom_components.growspace_manager.models.supplemental_light import (
+    ExternalMainLightSchedule,
     SupplementalLight,
 )
 from custom_components.growspace_manager.services.environment_patch_commit import (
@@ -368,7 +369,7 @@ async def test_overnight_overlap_never_switches_at_interior_boundaries(
     await hass.async_block_till_done()
     status = controller.status()
     assert status["cycle"] is None
-    assert "valid managed main-light cycle" in status["lights"][0]["reason"]
+    assert "main-light cycle is required" in status["lights"][0]["reason"]
     assert hass.states.get(ENTITY).state == "off"
 
 
@@ -574,12 +575,16 @@ async def test_saves_against_missing_records_are_refused(
         await SupplementalLightCoordinator(coordinator, "missing").async_save(
             None, None, False
         )
+    with pytest.raises(GrowspaceNotFoundError):
+        await SupplementalLightCoordinator(
+            coordinator, "missing"
+        ).async_save_external_schedule(None)
     async with await hass_ws_client(hass) as client:
         result = await _save(client, original_entity="switch.ghost")
         assert "no longer exists" in result["error"]["message"]
         growspace.environment_config.growlight_entities = []
         result = await _save(client)
-        assert "valid managed main-light cycle" in result["error"]["message"]
+        assert "main-light cycle is required" in result["error"]["message"]
     assert not growspace.supplemental_lights
 
 
@@ -678,3 +683,199 @@ async def test_an_assigned_control_is_never_driven_but_can_be_retired(
         assert result["result"]["release_required"] is None
     assert hass.states.get(control).state == "on"
     assert not growspace.supplemental_lights
+
+
+OVERNIGHT = {"lights_on_time": "20:00", "lights_off_time": "08:00"}
+NIGHT_WINDOW = [
+    {
+        "start": {"anchor": "lights_on", "offset_minutes": 60},
+        "end": {"anchor": "lights_off", "offset_minutes": -60},
+    }
+]
+
+
+async def _externally_timed(
+    hass: HomeAssistant, client: Any, coordinator: GrowspaceCoordinator, growspace: Any
+) -> dict[str, Any]:
+    """Hand the main light to its own timer and plan its cycle in Growlights."""
+    await async_commit_environment_patch(
+        hass,
+        coordinator,
+        growspace,
+        EnvironmentPatch(values={"growlight_entities": []}),
+    )
+    return await _command(
+        client, "save_external_main_light_schedule", schedule=OVERNIGHT
+    )
+
+
+async def test_external_schedule_drives_an_output_across_midnight(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Both anchors come from the planned times, and the cycle crosses midnight."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 23, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        result = await _externally_timed(hass, client, coordinator, growspace)
+        assert result["success"], result
+        assert (await _save(client, light_patch={"windows": NIGHT_WINDOW}))["success"]
+        assert hass.states.get(ENTITY).state == "on"
+
+        status = (await _command(client, "get_supplemental_lights"))["result"]
+        assert status["external_main_light_schedule"] == OVERNIGHT
+        assert status["cycle"] == {"start_minute": 20 * 60, "duration_minutes": 12 * 60}
+        assert not status["main_light_managed"]
+        assert status["lights"][0]["window"] == {"start": "21:00", "end": "07:00"}
+        assert status["lights"][0]["active"]
+
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    controller.unload()
+    restored = Growspace.from_dict(growspace.to_dict())
+    coordinator._data_repository.add_growspace(restored)
+    freezer.move_to(datetime(2026, 1, 13, 6, 59, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    await controller.async_setup()
+    assert controller.status()["external_main_light_schedule"] == OVERNIGHT
+    assert hass.states.get(ENTITY).state == "on"
+    freezer.tick(timedelta(minutes=1))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+    assert hass.states.get(ENTITY).state == "off"
+
+
+async def test_a_managed_main_light_supplies_the_anchors(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any
+) -> None:
+    """Planned times are kept but unused while Growspace Manager runs the light."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        result = await _command(
+            client, "save_external_main_light_schedule", schedule=OVERNIGHT
+        )
+        assert result["success"], result
+        status = (await _command(client, "get_supplemental_lights"))["result"]
+    assert status["external_main_light_schedule"] == OVERNIGHT
+    assert status["cycle"] == {"start_minute": 6 * 60, "duration_minutes": 18 * 60}
+    assert status["main_light_managed"]
+
+    # An assigned main light Growspace Manager does not drive is externally timed.
+    growspace.environment_config.growlight_config.enabled = False
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    status = controller.status()
+    assert not status["main_light_managed"]
+    assert status["cycle"] == {"start_minute": 20 * 60, "duration_minutes": 12 * 60}
+
+    # A time only a hand-edited store could hold leaves no cycle, not a crash.
+    growspace.external_main_light_schedule = ExternalMainLightSchedule(
+        lights_on_time="8 am", lights_off_time="20:00"
+    )
+    assert controller.status()["cycle"] is None
+
+
+async def test_a_schedule_change_reconciles_at_once_and_skips_inverted_windows(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """A shorter planned cycle drops one window while the other keeps running."""
+    _, coordinator, growspace = tent
+    windows = [
+        *NIGHT_WINDOW,
+        {
+            "start": {"anchor": "lights_on", "offset_minutes": 0},
+            "end": {"anchor": "lights_on", "offset_minutes": 120},
+        },
+    ]
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 21, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _externally_timed(hass, client, coordinator, growspace))[
+            "success"
+        ]
+        assert (await _save(client, light_patch={"windows": windows}))["success"]
+        assert hass.states.get(ENTITY).state == "on"
+
+        # Lights-off at 22:00 leaves window 1 ending (21:00) as it starts.
+        result = await _command(
+            client,
+            "save_external_main_light_schedule",
+            schedule={"lights_on_time": "20:00", "lights_off_time": "22:00"},
+        )
+        assert result["success"], result
+        status = (await _command(client, "get_supplemental_lights"))["result"]
+        light = status["lights"][0]
+        assert light["warnings"] == ["Window 1 must end after it starts."]
+        assert light["window"] == {"start": "20:00", "end": "22:00"}
+        assert light["active"]
+        assert hass.states.get(ENTITY).state == "on"
+
+        # Moving lights-on later puts the clock outside every window at once.
+        result = await _command(
+            client,
+            "save_external_main_light_schedule",
+            schedule={"lights_on_time": "22:00", "lights_off_time": "06:00"},
+        )
+        assert result["success"], result
+        assert hass.states.get(ENTITY).state == "off"
+
+
+async def test_external_schedule_edits_are_validated_and_can_be_cleared(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    hass_read_only_access_token: str,
+) -> None:
+    """Equal or malformed times and non-admins are refused; null clears the plan."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        assert (await _externally_timed(hass, client, coordinator, growspace))[
+            "success"
+        ]
+        result = await _command(
+            client,
+            "save_external_main_light_schedule",
+            schedule={"lights_on_time": "08:00", "lights_off_time": "08:00"},
+        )
+        assert "must differ" in result["error"]["message"]
+        result = await _command(
+            client,
+            "save_external_main_light_schedule",
+            schedule={"lights_on_time": "8 am", "lights_off_time": "20:00"},
+        )
+        assert not result["success"]
+        assert growspace.external_main_light_schedule.to_dict() == OVERNIGHT
+
+        result = await _command(
+            client, "save_external_main_light_schedule", schedule=None
+        )
+        assert result["success"], result
+        status = (await _command(client, "get_supplemental_lights"))["result"]
+        assert status["external_main_light_schedule"] is None
+        assert status["cycle"] is None
+        assert growspace.external_main_light_schedule is None
+
+    async with await hass_ws_client(hass, hass_read_only_access_token) as client:
+        result = await _command(
+            client, "save_external_main_light_schedule", schedule=OVERNIGHT
+        )
+        assert "Only an administrator" in result["error"]["message"]
+    assert growspace.external_main_light_schedule is None
+
+
+async def test_a_failed_schedule_save_keeps_the_previous_plan(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any
+) -> None:
+    """Persistence failure leaves the in-memory plan as it was."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        assert (await _externally_timed(hass, client, coordinator, growspace))[
+            "success"
+        ]
+        coordinator.async_commit.side_effect = OSError("Cannot save")
+        result = await _command(
+            client,
+            "save_external_main_light_schedule",
+            schedule={"lights_on_time": "18:00", "lights_off_time": "06:00"},
+        )
+        assert not result["success"]
+    assert growspace.external_main_light_schedule.to_dict() == OVERNIGHT

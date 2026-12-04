@@ -359,6 +359,10 @@ An output assigned to one growspace to provide additional light during its confi
 **Supplemental Light Window**
 A recurring interval whose start and end are each a signed number of minutes from planned main lights-on or lights-off in the same cycle. One Supplemental Light can have several windows in a cycle.
 
+**External Main-Light Schedule**
+The planned lights-on and lights-off times of a main light that runs on its own timer, entered in Growlights so [[Supplemental Light Window]]s have anchors without Growspace Manager controlling that light. Its cycle runs from lights-on to the next lights-off and may cross local midnight. While Growspace Manager controls the main light the managed schedule supplies the anchors instead. It never moves the growspace's Light Cycle; see ADR-0071.
+_Avoid_: manual light schedule, timer schedule
+
 **HarvestMetrics**
 Final-outcome snapshot values recorded at the point of harvest: `wet_weight`, `dry_weight`, `trim_weight`, `thc_percentage`, `cbd_percentage`, `terpene_profile`. These are single snapshots, not time-series. Do not add in-progress drying observations here.
 

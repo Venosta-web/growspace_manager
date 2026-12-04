@@ -36,3 +36,11 @@ class SupplementalLight(BaseModel):
     entity_id: str
     enabled: bool
     windows: list[SupplementalLightWindow]
+
+
+@dataclass(slots=True)
+class ExternalMainLightSchedule(BaseModel):
+    """Planned local ``HH:MM`` times of a main light that runs on its own timer."""
+
+    lights_on_time: str
+    lights_off_time: str
