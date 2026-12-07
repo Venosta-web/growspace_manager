@@ -20,7 +20,7 @@
 # Home Assistant Core (Minimal)
 # Kept in lockstep with pytest-homeassistant-custom-component, which pins this exact
 # homeassistant version; bumping one requires bumping the other.
-homeassistant==2026.10.4
+homeassistant==2026.12.0
 aiosqlite==0.22.1
 Pillow
 python-dateutil==2.9.0.post0
@@ -50,7 +50,7 @@ PyTurboJPEG
 pytest-xdist
 freezegun
 requests-mock
-hassil==3.12.1
+hassil==3.13.1
 home-assistant-intents
 syrupy>=5.0.0
 
