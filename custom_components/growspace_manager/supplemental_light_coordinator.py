@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import time
 from typing import TYPE_CHECKING, Any
 
@@ -19,6 +20,7 @@ from .actuator_driver import async_confirm_state, resolve_actuator_driver
 from .const import DOMAIN
 from .domain.light_schedule import resolve_photoperiod_hours
 from .domain.manual_override import Subsystem
+from .domain.supplemental_light_eligibility import ineligibility, requirement_problem
 from .domain.supplemental_light_schedule import (
     DAY_MINUTES,
     LightPeriod,
@@ -42,6 +44,21 @@ _NO_MAIN_CYCLE = (
     "A main-light cycle is required: configure a managed main light "
     "or its planned lights-on and lights-off times."
 )
+
+
+@dataclass(frozen=True, slots=True)
+class _RunDecision:
+    """Where the clock is against a light's windows, and whether it may run."""
+
+    period: LightPeriod | None
+    in_window: bool
+    warnings: list[str]
+    ineligible: str | None
+
+    @property
+    def running(self) -> bool:
+        """Inside a window and eligible."""
+        return self.in_window and self.ineligible is None
 
 
 class SupplementalLightCoordinator:
@@ -141,7 +158,7 @@ class SupplementalLightCoordinator:
             start = time.fromisoformat(space.light_cycle.lights_on_time)
         except ValueError:
             return None
-        plants = self.coordinator.services.growspaces.get_growspace_plants(space.id)
+        plants = self._plants()
         duration = round(
             resolve_photoperiod_hours(
                 plants, env.veg_day_hours, env.flower_day_hours, now.date()
@@ -177,6 +194,28 @@ class SupplementalLightCoordinator:
             return "Growspace automation is stopped."
         return None
 
+    def _ineligibility(self, light: SupplementalLight, now: datetime) -> str | None:
+        """Explain why the growspace's Plants do not admit ``light`` today."""
+        if light.stage_requirement is None:
+            return None
+        return ineligibility(
+            light.stage_requirement, self._plants(), observed_on=now.date()
+        )
+
+    def _plants(self) -> list[Any]:
+        return self.coordinator.services.growspaces.get_growspace_plants(
+            self.growspace_id
+        )
+
+    def _should_run(
+        self, light: SupplementalLight, now: datetime, cycle: MainLightCycle | None
+    ) -> _RunDecision:
+        """Decide in one place whether ``light`` is on: in a window and eligible."""
+        period, in_window, warnings = self._period(light, now, cycle)
+        return _RunDecision(
+            period, in_window, warnings, self._ineligibility(light, now)
+        )
+
     def _reported_state(self, entity_id: str) -> str:
         state = self.hass.states.get(entity_id)
         return state.state if state is not None else "unavailable"
@@ -197,7 +236,9 @@ class SupplementalLightCoordinator:
         cycle = self._cycle(now)
         lights = []
         for light in self._growspace.supplemental_lights:
-            period, running, warnings = self._period(light, now, cycle)
+            decision = self._should_run(light, now, cycle)
+            period, running = decision.period, decision.running
+            ineligible = decision.ineligible
             state = self._reported_state(light.entity_id)
             reason = (
                 "Supplemental Light is disabled."
@@ -209,7 +250,7 @@ class SupplementalLightCoordinator:
             if reason is None and cycle is None:
                 reason = _NO_MAIN_CYCLE
             if reason is None:
-                reason = self._command_errors.get(light.entity_id)
+                reason = self._command_errors.get(light.entity_id) or ineligible
             if reason is None and not running:
                 reason = (
                     "Outside the scheduled windows." if period else "No valid windows."
@@ -219,11 +260,13 @@ class SupplementalLightCoordinator:
                     "light": light.to_dict(),
                     "state": state,
                     "active": running,
+                    # Inside a window while held off reads apart from "next".
+                    "in_window": decision.in_window,
                     "window": (
                         period.resolve(cycle.start_minute) if period and cycle else None
                     ),
                     "reason": reason,
-                    "warnings": warnings,
+                    "warnings": decision.warnings,
                 }
             )
         schedule = self._growspace.external_main_light_schedule
@@ -266,7 +309,8 @@ class SupplementalLightCoordinator:
         entity = light.entity_id
         state = self._reported_state(entity)
         now = dt_util.now()
-        _, running, _ = self._period(light, now, self._cycle(now))
+        # A Plant that stops qualifying ends an active window at once.
+        running = self._should_run(light, now, self._cycle(now)).running
         if state not in (STATE_ON, STATE_OFF):
             return
         if running == (state == STATE_ON):
@@ -355,6 +399,10 @@ class SupplementalLightCoordinator:
             old is not None and not light.enabled and light.entity_id == old.entity_id
         )
         if not disabling and (problem := self._ownership_problem(light)):
+            raise ValueError(problem)
+        if light.stage_requirement is not None and (
+            problem := requirement_problem(light.stage_requirement)
+        ):
             raise ValueError(problem)
         if any(
             item is not old and item.entity_id == light.entity_id

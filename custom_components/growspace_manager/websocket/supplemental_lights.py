@@ -11,10 +11,12 @@ from homeassistant.exceptions import ServiceValidationError
 from homeassistant.helpers import config_validation as cv
 
 from ..const import DOMAIN
+from ..domain.supplemental_light_eligibility import REQUIREMENT_STAGES
 from ..exceptions import CoordinatorNotReadyError
 from ..models.supplemental_light import (
     ExternalMainLightSchedule,
     LightAnchor,
+    StageAgeUnit,
     SupplementalLight,
 )
 from ._common import WS_MSG_USER, WSCommand
@@ -38,6 +40,15 @@ _ENDPOINT = {
     vol.Required("anchor"): vol.In([anchor.value for anchor in LightAnchor]),
     vol.Required("offset_minutes"): vol.All(int, vol.Range(min=-1440, max=1440)),
 }
+_STAGE_AGE = vol.Any(None, vol.All(int, vol.Range(min=0, max=3650)))
+_STAGE_REQUIREMENT = {
+    vol.Required("stage"): vol.In([stage.value for stage in REQUIREMENT_STAGES]),
+    vol.Optional("unit", default=StageAgeUnit.DAYS.value): vol.In(
+        [unit.value for unit in StageAgeUnit]
+    ),
+    vol.Optional("min_age", default=None): _STAGE_AGE,
+    vol.Optional("max_age", default=None): _STAGE_AGE,
+}
 _LIGHT = {
     vol.Required("entity_id"): _OUTPUT,
     vol.Required("enabled"): cv.boolean,
@@ -45,6 +56,7 @@ _LIGHT = {
         [{vol.Required("start"): _ENDPOINT, vol.Required("end"): _ENDPOINT}],
         vol.Length(min=1),
     ),
+    vol.Optional("stage_requirement", default=None): vol.Any(None, _STAGE_REQUIREMENT),
 }
 
 
