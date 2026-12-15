@@ -42,8 +42,8 @@ _SPEED_NUMBER_DOMAINS = ("input_number", "number")
 _ON_OFF_NATIVE_DOMAINS = ("switch", "humidifier", "fan", "input_boolean")
 
 # AC Infinity Active Mode options (hardcoded English in the ac_infinity integration).
-_AC_INFINITY_MODE_ON = "On"
-_AC_INFINITY_MODE_OFF = "Off"
+AC_INFINITY_MODE_ON = "On"
+AC_INFINITY_MODE_OFF = "Off"
 # AC Infinity ports take an integer intensity in this range, not a 0–100 percentage.
 _AC_INFINITY_SPEED_MIN = 1
 _AC_INFINITY_SPEED_MAX = 10
@@ -433,36 +433,38 @@ class ACInfinityDriver:
         mode_entity: str,
         speed_entity: str,
         on_speed: int = _AC_INFINITY_SPEED_MAX,
+        raise_errors: bool = False,
     ) -> None:
         """Initialize the driver for one AC Infinity port bundle."""
         self._hass = hass
         self._mode_entity = mode_entity
         self._speed_entity = speed_entity
         self._on_speed = on_speed
+        self._raise_errors = raise_errors
 
     async def set_speed(self, pct: int) -> bool:
         """Turn the port off at zero demand, otherwise drive mode On + intensity."""
         if pct <= 0:
-            return await self._select_mode(_AC_INFINITY_MODE_OFF)
-        mode_ok = await self._select_mode(_AC_INFINITY_MODE_ON)
+            return await self._select_mode(AC_INFINITY_MODE_OFF)
+        mode_ok = await self._select_mode(AC_INFINITY_MODE_ON)
         speed_ok = await self._set_intensity(_scale_percentage_to_intensity(pct))
         return mode_ok and speed_ok
 
     async def turn_on(self) -> bool:
         """Set the port to On at the configured on-speed."""
-        mode_ok = await self._select_mode(_AC_INFINITY_MODE_ON)
+        mode_ok = await self._select_mode(AC_INFINITY_MODE_ON)
         speed_ok = await self._set_intensity(self._on_speed)
         return mode_ok and speed_ok
 
     async def turn_off(self) -> bool:
         """Set the port's mode to Off."""
-        return await self._select_mode(_AC_INFINITY_MODE_OFF)
+        return await self._select_mode(AC_INFINITY_MODE_OFF)
 
     def is_on(self) -> bool:
         """Return whether the port's mode is anything other than Off."""
         state = self._hass.states.get(self._mode_entity)
         return state is not None and state.state not in (
-            _AC_INFINITY_MODE_OFF,
+            AC_INFINITY_MODE_OFF,
             STATE_UNAVAILABLE,
             STATE_UNKNOWN,
         )
@@ -473,6 +475,7 @@ class ACInfinityDriver:
             "select",
             "select_option",
             {ATTR_ENTITY_ID: self._mode_entity, "option": option},
+            raise_errors=self._raise_errors,
         )
 
     async def _set_intensity(self, value: int) -> bool:
@@ -481,6 +484,7 @@ class ACInfinityDriver:
             "number",
             "set_value",
             {ATTR_ENTITY_ID: self._speed_entity, "value": value},
+            raise_errors=self._raise_errors,
         )
 
 

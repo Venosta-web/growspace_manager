@@ -354,7 +354,7 @@ _Avoid_: days in stage, stage days
 The calendar day on which a Plant transitions from vegetative to flower stage — specifically, the day `flower_start == today`. The grower must change the light schedule to 12 hours on this day. When `IrrigationStrategy.auto_light_tracking` is enabled on the growspace, the integration will auto-adapt the light schedule from sensor data; otherwise the grower must update it manually. A notification is sent once per day per growspace when any plant's Photoperiod Flip day arrives.
 
 **Supplemental Light**
-An output assigned to one growspace to provide additional light during its configured [[Supplemental Light Window]]s.
+An output assigned to one growspace to provide additional light during its configured [[Supplemental Light Window]]s. The output is a Home Assistant light or switch, or an AC Infinity port. A port is identified by its Active Mode select and carries its power number and a fixed on-level (1–10). Growspace Manager switches it with direct `On`/`Off` mode commands, not the onboard schedule a main AC Infinity grow light runs. So a port that loses its connection while on stays on until it can be commanded again; see ADR-0073.
 
 **Supplemental Light Window**
 A recurring interval whose start and end are each a signed number of minutes from planned main lights-on or lights-off in the same cycle. One Supplemental Light can have several windows in a cycle.

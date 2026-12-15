@@ -18,7 +18,12 @@ from custom_components.growspace_manager.domain.environment_patch import (
 )
 from custom_components.growspace_manager.domain.manual_override import Subsystem
 from custom_components.growspace_manager.exceptions import GrowspaceNotFoundError
-from custom_components.growspace_manager.models import GrowLightConfig, Growspace, Plant
+from custom_components.growspace_manager.models import (
+    ACInfinityGrowLight,
+    GrowLightConfig,
+    Growspace,
+    Plant,
+)
 from custom_components.growspace_manager.models.supplemental_light import (
     ExternalMainLightSchedule,
     SupplementalLight,
@@ -26,6 +31,7 @@ from custom_components.growspace_manager.models.supplemental_light import (
 from custom_components.growspace_manager.services.environment_patch_commit import (
     async_commit_environment_patch,
 )
+from custom_components.growspace_manager.services.safety import managed_outputs
 from custom_components.growspace_manager.supplemental_light_coordinator import (
     SupplementalLightCoordinator,
 )
@@ -229,7 +235,7 @@ async def test_release_requires_explicit_choice_on_failure(
             assert not growspace.supplemental_lights
         else:
             assert [light.to_dict() for light in growspace.supplemental_lights] == [
-                {**change["light"], "stage_requirement": None}
+                {**change["light"], "stage_requirement": None, "ac_infinity_port": None}
             ]
 
 
@@ -521,6 +527,8 @@ async def test_status_names_why_an_enabled_light_is_idle(
 
     hass.states.async_set(ENTITY, "unavailable")
     assert reason() == "Output is unavailable."
+    hass.states.async_remove(ENTITY)
+    assert controller.status()["lights"][0]["state"] == "unavailable"
     hass.states.async_set(ENTITY, "off")
 
     env.veg_day_hours = 0
@@ -1090,3 +1098,357 @@ async def test_a_failed_schedule_save_keeps_the_previous_plan(
         )
         assert not result["success"]
     assert growspace.external_main_light_schedule.to_dict() == OVERNIGHT
+
+
+# --- AC Infinity ports driven by direct commands (#962) ---------------------
+
+PORT = "select.grow_box_port_3_active_mode"
+POWER = "number.grow_box_port_3_on_power"
+PORT_OUTPUT = {"power_entity": POWER, "on_level": 7}
+# 07:00-08:00 and 10:00-11:00 against the fixture's 06:00 lights-on.
+SPLIT_WINDOWS = [
+    {
+        "start": {"anchor": "lights_on", "offset_minutes": 60},
+        "end": {"anchor": "lights_on", "offset_minutes": 120},
+    },
+    {
+        "start": {"anchor": "lights_on", "offset_minutes": 240},
+        "end": {"anchor": "lights_on", "offset_minutes": 300},
+    },
+]
+
+
+@pytest.fixture
+def port(hass: HomeAssistant) -> list[tuple[str, object]]:
+    """Simulate one AC Infinity port and record every command it receives."""
+    commands: list[tuple[str, object]] = []
+
+    @callback
+    def select_option(call: ServiceCall) -> None:
+        commands.append((call.data["entity_id"], call.data["option"]))
+        hass.states.async_set(call.data["entity_id"], call.data["option"])
+
+    @callback
+    def set_value(call: ServiceCall) -> None:
+        commands.append((call.data["entity_id"], call.data["value"]))
+        hass.states.async_set(call.data["entity_id"], str(call.data["value"]))
+
+    hass.services.async_register("select", "select_option", select_option)
+    hass.services.async_register("number", "set_value", set_value)
+    hass.states.async_set(PORT, "Off")
+    hass.states.async_set(POWER, "5")
+    return commands
+
+
+async def _save_port(client: Any, **change: Any) -> dict[str, Any]:
+    light = {
+        "entity_id": PORT,
+        "enabled": True,
+        "windows": WINDOWS,
+        "ac_infinity_port": PORT_OUTPUT,
+    }
+    light.update(change.pop("light_patch", {}))
+    return await _command(client, "save_supplemental_light", light=light, **change)
+
+
+async def _at(hass: HomeAssistant, freezer: FrozenDateTimeFactory, hour: int) -> None:
+    freezer.move_to(datetime(2026, 1, 12, hour, 0, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+def _modes(commands: list[tuple[str, object]]) -> list[object]:
+    return [value for entity, value in commands if entity == PORT]
+
+
+async def test_a_port_runs_at_its_on_level_and_is_reported(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Save the port controls, switch on at the saved level and off at the end."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        result = await _save_port(client)
+        assert result["success"], result
+        assert hass.states.get(PORT).state == "On"
+        assert hass.states.get(POWER).state == "7"
+        status = (await _command(client, "get_supplemental_lights"))["result"][
+            "lights"
+        ][0]
+    assert status["light"]["ac_infinity_port"] == PORT_OUTPUT
+    assert status["state"] == "on"
+    assert status["reported_level"] == 7
+    assert status["active"]
+    assert PORT in managed_outputs(growspace)
+    restored = Growspace.from_dict(growspace.to_dict())
+    assert restored.supplemental_lights[0].to_dict() == {
+        "entity_id": PORT,
+        "enabled": True,
+        "windows": WINDOWS,
+        "stage_requirement": None,
+        "ac_infinity_port": PORT_OUTPUT,
+    }
+
+    await _at(hass, freezer, 12)
+    assert hass.states.get(PORT).state == "Off"
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    status = controller.status()["lights"][0]
+    assert (status["state"], status["reported_level"]) == ("off", 7)
+
+
+async def test_a_port_follows_each_of_several_windows(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Two separate windows switch the port on and off twice a cycle."""
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 6, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client, light_patch={"windows": SPLIT_WINDOWS}))[
+            "success"
+        ]
+    assert not port
+    states = []
+    for hour in (7, 8, 9, 10, 11):
+        await _at(hass, freezer, hour)
+        states.append(hass.states.get(PORT).state)
+    assert states == ["On", "Off", "Off", "On", "Off"]
+    assert _modes(port) == ["On", "Off", "On", "Off"]
+    assert [value for entity, value in port if entity == POWER] == [7, 7]
+
+
+@pytest.mark.parametrize("outage", ["port", "home_assistant"])
+async def test_an_outage_across_an_off_boundary_switches_off_on_reconnect(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+    outage: str,
+) -> None:
+    """A port lost while on stays on past its window, then reconciles to off."""
+    _, coordinator, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 7, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client, light_patch={"windows": SPLIT_WINDOWS}))[
+            "success"
+        ]
+    assert hass.states.get(PORT).state == "On"
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    sent = len(port)
+    if outage == "port":
+        hass.states.async_set(PORT, "unavailable")
+        hass.states.async_set(POWER, "unavailable")
+        await hass.async_block_till_done()
+        await _at(hass, freezer, 8)
+        assert len(port) == sent
+        status = controller.status()["lights"][0]
+        assert (status["state"], status["reported_level"]) == ("unavailable", None)
+        assert status["reason"] == "Output is unavailable."
+        freezer.move_to(datetime(2026, 1, 12, 8, 10, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        hass.states.async_set(PORT, "On")
+        await hass.async_block_till_done()
+    else:
+        controller.unload()
+        await _at(hass, freezer, 8)
+        assert len(port) == sent
+        freezer.move_to(datetime(2026, 1, 12, 8, 10, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        coordinator._data_repository.add_growspace(
+            Growspace.from_dict(growspace.to_dict())
+        )
+        await controller.async_setup()
+    assert hass.states.get(PORT).state == "Off"
+    assert _modes(port) == ["On", "Off"]
+
+
+async def test_a_port_moved_off_its_level_or_mode_is_restored(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A changed level inside a window, or another mode outside one, is corrected."""
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client))["success"]
+    hass.states.async_set(POWER, "3")
+    await hass.async_block_till_done()
+    assert hass.states.get(POWER).state == "7"
+
+    freezer.move_to(datetime(2026, 1, 12, 12, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+    await hass.async_block_till_done()
+    hass.states.async_set(PORT, "Schedule")
+    await hass.async_block_till_done()
+    assert hass.states.get(PORT).state == "Off"
+
+
+async def test_a_port_shares_the_assignment_and_override_rules(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """Duplicates name the owner, and an override holds the port until it ends."""
+    _, coordinator, growspace = tent
+    other = Growspace(id="nursery", name="Nursery")
+    other.environment_config.growlight_ac_infinity_devices = [
+        ACInfinityGrowLight(
+            mode_entity="select.nursery_port_active_mode",
+            on_time_entity="time.nursery_on",
+            off_time_entity="time.nursery_off",
+            power_entity="number.nursery_power",
+        )
+    ]
+    coordinator._data_repository.add_growspace(other)
+    safety = coordinator.irrigation_safety
+    async with await hass_ws_client(hass) as client:
+        conflict = await _save_port(
+            client, light_patch={"entity_id": "select.nursery_port_active_mode"}
+        )
+        assert "main light in Nursery" in conflict["error"]["message"]
+
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        await safety.async_set_override(
+            growspace.id, Subsystem.LIGHTS, timedelta(hours=1), None
+        )
+        assert (await _save_port(client))["success"]
+        assert not port
+        status = (await _command(client, "get_supplemental_lights"))["result"][
+            "lights"
+        ][0]
+        assert "Lights Manual Override" in status["reason"]
+        await safety.async_clear_override(growspace.id, Subsystem.LIGHTS, None)
+        await hass.async_block_till_done()
+        assert hass.states.get(PORT).state == "On"
+
+        conflict = await _save_port(client)
+        assert "supplemental light in Tent" in conflict["error"]["message"]
+    with pytest.raises(EnvironmentPatchError, match="supplemental light in Tent"):
+        await async_commit_environment_patch(
+            hass,
+            coordinator,
+            other,
+            EnvironmentPatch(
+                values={
+                    "growlight_ac_infinity_devices": [
+                        ACInfinityGrowLight(
+                            mode_entity=PORT,
+                            on_time_entity="time.on",
+                            off_time_entity="time.off",
+                            power_entity=POWER,
+                        )
+                    ]
+                }
+            ),
+        )
+
+
+async def test_a_port_is_switched_off_before_release(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """An unreachable port asks first; a reachable one is read back off."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client))["success"]
+        hass.states.async_set(PORT, "unavailable")
+        result = await _command(client, "save_supplemental_light", original_entity=PORT)
+        assert "unavailable" in result["result"]["release_required"]["reason"]
+        assert growspace.supplemental_lights
+
+        hass.states.async_set(PORT, "On")
+        result = await _command(client, "save_supplemental_light", original_entity=PORT)
+        assert result["result"] == {"release_required": None}
+    assert hass.states.get(PORT).state == "Off"
+    assert not growspace.supplemental_lights
+
+
+async def test_a_failed_port_command_is_reported(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A port that refuses its command keeps the error on the status."""
+
+    async def refuse(_call: ServiceCall) -> None:
+        raise HomeAssistantError("cloud unreachable")
+
+    hass.services.async_register("select", "select_option", refuse)
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client))["success"]
+        status = (await _command(client, "get_supplemental_lights"))["result"][
+            "lights"
+        ][0]
+    assert status["reason"] == f"Could not switch {PORT} on: cloud unreachable"
+
+
+@pytest.mark.parametrize(
+    ("light_patch", "message"),
+    [
+        ({"ac_infinity_port": None}, "needs its AC Infinity power control"),
+        ({"entity_id": "switch.plug"}, "Only an AC Infinity Active Mode select"),
+        ({"ac_infinity_port": {"power_entity": POWER, "on_level": 11}}, "at most 10"),
+        (
+            {"ac_infinity_port": {"power_entity": "switch.plug", "on_level": 5}},
+            "power_entity",
+        ),
+    ],
+)
+async def test_an_incomplete_port_is_refused(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    light_patch: dict[str, Any],
+    message: str,
+) -> None:
+    """A port needs its power control and an on-level from 1 to 10."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        result = await _save_port(client, light_patch=light_patch)
+    assert not result["success"]
+    assert message in result["error"]["message"]
+    assert not growspace.supplemental_lights
+
+
+async def test_a_port_without_its_power_control_is_unavailable(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    port: list[tuple[str, object]],
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """A port whose level cannot be read is neither commanded nor blamed on a command."""
+    _, coordinator, growspace = tent
+    hass.states.async_set(POWER, "unavailable")
+    async with await hass_ws_client(hass) as client:
+        freezer.move_to(datetime(2026, 1, 12, 8, 30, tzinfo=dt_util.DEFAULT_TIME_ZONE))
+        assert (await _save_port(client))["success"]
+    assert not port
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    assert controller.status()["lights"][0]["reason"] == "Output is unavailable."
+
+    hass.states.async_set(POWER, "5")
+    await hass.async_block_till_done()
+    assert (hass.states.get(PORT).state, hass.states.get(POWER).state) == ("On", "7")

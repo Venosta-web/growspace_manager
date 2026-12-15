@@ -1,4 +1,4 @@
-"""Run Supplemental Light Windows on Home Assistant light and switch entities."""
+"""Run Supplemental Light Windows on Home Assistant outputs and AC Infinity ports."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import time
 from typing import TYPE_CHECKING, Any
 
-from homeassistant.const import STATE_OFF, STATE_ON
+from homeassistant.const import STATE_OFF, STATE_ON, STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import Event, EventStateChangedData, callback
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers import entity_registry as er
@@ -16,7 +16,14 @@ from homeassistant.helpers.event import (
 )
 import homeassistant.util.dt as dt_util
 
-from .actuator_driver import async_confirm_state, resolve_actuator_driver
+from .actuator_driver import (
+    AC_INFINITY_MODE_OFF,
+    AC_INFINITY_MODE_ON,
+    ACInfinityDriver,
+    ActuatorDriver,
+    async_confirm_state,
+    resolve_actuator_driver,
+)
 from .const import DOMAIN
 from .domain.light_schedule import resolve_photoperiod_hours
 from .domain.manual_override import Subsystem
@@ -44,6 +51,12 @@ _NO_MAIN_CYCLE = (
     "A main-light cycle is required: configure a managed main light "
     "or its planned lights-on and lights-off times."
 )
+
+
+def _watched_entities(light: SupplementalLight) -> tuple[str, ...]:
+    """The entities whose change can leave ``light`` out of its desired state."""
+    port = light.ac_infinity_port
+    return (light.entity_id, port.power_entity) if port else (light.entity_id,)
 
 
 @dataclass(frozen=True, slots=True)
@@ -98,9 +111,10 @@ class SupplementalLightCoordinator:
     def _listen(self) -> None:
         self._unlisten()
         entities = [
-            light.entity_id
+            entity
             for light in self._growspace.supplemental_lights
             if light.enabled
+            for entity in _watched_entities(light)
         ]
         if not self._active or not entities:
             return
@@ -216,9 +230,54 @@ class SupplementalLightCoordinator:
             period, in_window, warnings, self._ineligibility(light, now)
         )
 
-    def _reported_state(self, entity_id: str) -> str:
-        state = self.hass.states.get(entity_id)
-        return state.state if state is not None else "unavailable"
+    def _reported_state(self, light: SupplementalLight) -> str:
+        """Report ``on``/``off`` for a port's On/Off modes, else its raw state."""
+        state = self.hass.states.get(light.entity_id)
+        if state is None:
+            return STATE_UNAVAILABLE
+        if light.ac_infinity_port is not None:
+            return {AC_INFINITY_MODE_ON: STATE_ON, AC_INFINITY_MODE_OFF: STATE_OFF}.get(
+                state.state, state.state
+            )
+        return state.state
+
+    def _reachable(self, light: SupplementalLight, state: str, turn_on: bool) -> bool:
+        """Whether the command ``turn_on`` asks for can reach the output.
+
+        A port in another Active Mode (``Schedule``, ``Auto``, ...) is reachable
+        and is commanded back. Switching it off needs only its mode select;
+        switching it on also needs a readable power control, since a level that
+        cannot be read can never be confirmed. A light or switch must report on
+        or off.
+        """
+        port = light.ac_infinity_port
+        if port is None:
+            return state in (STATE_ON, STATE_OFF)
+        if state in (STATE_UNAVAILABLE, STATE_UNKNOWN):
+            return False
+        power = self.hass.states.get(port.power_entity)
+        return not turn_on or (
+            power is not None and power.state not in (STATE_UNAVAILABLE, STATE_UNKNOWN)
+        )
+
+    def _reported_level(self, light: SupplementalLight) -> int | None:
+        """The intensity a port reports, or ``None`` when unreadable or not a port."""
+        if light.ac_infinity_port is None:
+            return None
+        state = self.hass.states.get(light.ac_infinity_port.power_entity)
+        try:
+            return round(float(state.state)) if state is not None else None
+        except ValueError:
+            return None
+
+    def _settled(self, light: SupplementalLight, state: str, running: bool) -> bool:
+        """Whether the output already holds the state ``running`` asks for."""
+        if not running:
+            return state == STATE_OFF
+        port = light.ac_infinity_port
+        return state == STATE_ON and (
+            port is None or self._reported_level(light) == port.on_level
+        )
 
     def _period(
         self, light: SupplementalLight, now: datetime, cycle: MainLightCycle | None
@@ -239,13 +298,13 @@ class SupplementalLightCoordinator:
             decision = self._should_run(light, now, cycle)
             period, running = decision.period, decision.running
             ineligible = decision.ineligible
-            state = self._reported_state(light.entity_id)
+            state = self._reported_state(light)
             reason = (
                 "Supplemental Light is disabled."
                 if not light.enabled
                 else self._ownership_problem(light) or self._hold_reason()
             )
-            if reason is None and state not in (STATE_ON, STATE_OFF):
+            if reason is None and not self._reachable(light, state, running):
                 reason = "Output is unavailable."
             if reason is None and cycle is None:
                 reason = _NO_MAIN_CYCLE
@@ -259,6 +318,7 @@ class SupplementalLightCoordinator:
                 {
                     "light": light.to_dict(),
                     "state": state,
+                    "reported_level": self._reported_level(light),
                     "active": running,
                     # Inside a window while held off reads apart from "next".
                     "in_window": decision.in_window,
@@ -284,10 +344,26 @@ class SupplementalLightCoordinator:
             "lights": lights,
         }
 
-    async def _command(self, entity: str, turn_on: bool) -> None:
-        driver = resolve_actuator_driver(self.hass, entity, raise_errors=True)
+    def _driver(self, light: SupplementalLight) -> ActuatorDriver | None:
+        port = light.ac_infinity_port
+        if port is None:
+            return resolve_actuator_driver(
+                self.hass, light.entity_id, raise_errors=True
+            )
+        return ACInfinityDriver(
+            self.hass,
+            mode_entity=light.entity_id,
+            speed_entity=port.power_entity,
+            on_speed=port.on_level,
+            raise_errors=True,
+        )
+
+    async def _command(self, light: SupplementalLight, turn_on: bool) -> None:
+        driver = self._driver(light)
         if driver is None:
-            raise ValueError(f"{entity} is not a supported Supplemental Light output.")
+            raise ValueError(
+                f"{light.entity_id} is not a supported Supplemental Light output."
+            )
         if turn_on:
             await driver.turn_on()
         else:
@@ -307,17 +383,17 @@ class SupplementalLightCoordinator:
 
     async def _reconcile_light(self, light: SupplementalLight) -> None:
         entity = light.entity_id
-        state = self._reported_state(entity)
+        state = self._reported_state(light)
         now = dt_util.now()
         # A Plant that stops qualifying ends an active window at once.
         running = self._should_run(light, now, self._cycle(now)).running
-        if state not in (STATE_ON, STATE_OFF):
+        if not self._reachable(light, state, running):
             return
-        if running == (state == STATE_ON):
+        if self._settled(light, state, running):
             self._command_errors.pop(entity, None)
             return
         try:
-            await self._command(entity, running)
+            await self._command(light, running)
         except Exception as err:  # noqa: BLE001 - an actuator can fail with any exception
             action = "on" if running else "off"
             self._command_errors[entity] = f"Could not switch {entity} {action}: {err}"
@@ -328,13 +404,14 @@ class SupplementalLightCoordinator:
         entity = light.entity_id
         if reason := self._ownership_problem(light) or self._hold_reason():
             return reason
-        if self._reported_state(entity) not in (STATE_ON, STATE_OFF):
+        if not self._reachable(light, self._reported_state(light), turn_on=False):
             return f"{entity} is unavailable."
         try:
-            await self._command(entity, False)
+            await self._command(light, False)
         except Exception as err:  # noqa: BLE001 - an actuator can fail with any exception
             return f"Could not switch {entity} off: {err}"
-        if not await async_confirm_state(self.hass, entity, STATE_OFF, first_read=0):
+        off = AC_INFINITY_MODE_OFF if light.ac_infinity_port is not None else STATE_OFF
+        if not await async_confirm_state(self.hass, entity, off, first_read=0):
             return f"{entity} did not report off after the command."
         return None
 
@@ -393,6 +470,15 @@ class SupplementalLightCoordinator:
     def _validate_light(
         self, light: SupplementalLight, old: SupplementalLight | None
     ) -> None:
+        is_mode_select = light.entity_id.startswith("select.")
+        if is_mode_select and light.ac_infinity_port is None:
+            raise ValueError(
+                f"{light.entity_id} needs its AC Infinity power control and on-level."
+            )
+        if not is_mode_select and light.ac_infinity_port is not None:
+            raise ValueError(
+                "Only an AC Infinity Active Mode select can carry port controls."
+            )
         # Disabling an existing assignment only ever stops commands, so it
         # stays possible for one that is no longer a valid output.
         disabling = (

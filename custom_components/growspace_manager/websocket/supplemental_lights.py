@@ -35,7 +35,12 @@ _SCHEDULE = vol.Any(
     None,
     {vol.Required("lights_on_time"): _CLOCK, vol.Required("lights_off_time"): _CLOCK},
 )
-_OUTPUT = vol.All(cv.entity_id, vol.Match(r"^(light|switch)\."))
+# A light or switch, or the Active Mode select of an AC Infinity port.
+_OUTPUT = vol.All(cv.entity_id, vol.Match(r"^(light|switch|select)\."))
+_AC_INFINITY_PORT = {
+    vol.Required("power_entity"): vol.All(cv.entity_id, vol.Match(r"^number\.")),
+    vol.Required("on_level"): vol.All(int, vol.Range(min=1, max=10)),
+}
 _ENDPOINT = {
     vol.Required("anchor"): vol.In([anchor.value for anchor in LightAnchor]),
     vol.Required("offset_minutes"): vol.All(int, vol.Range(min=-1440, max=1440)),
@@ -57,6 +62,7 @@ _LIGHT = {
         vol.Length(min=1),
     ),
     vol.Optional("stage_requirement", default=None): vol.Any(None, _STAGE_REQUIREMENT),
+    vol.Optional("ac_infinity_port", default=None): vol.Any(None, _AC_INFINITY_PORT),
 }
 
 

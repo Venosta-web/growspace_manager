@@ -1,0 +1,9 @@
+# Drive an AC Infinity supplemental light by direct port commands
+
+A Supplemental Light can be an AC Infinity port. Growspace Manager drives it the way it drives a Home Assistant light or switch: at each window boundary it sets the port's Active Mode to `On` and writes a fixed on-level to its `on_power` number, or sets the mode to `Off`. It does not use the port's onboard `Schedule` mode, which the main AC Infinity grow light uses (ADR-0023/0024). That mode holds one on/off pair per port, so it cannot express several windows. It also cannot follow a Lights Manual Override, a Stage Requirement or a change to the main-light schedule without Growspace Manager rewriting it.
+
+The port's Active Mode `select` is the assignment's identity, in the same `entity_id` that holds a light or switch. The power number and the on-level (the port's native 1–10 intensity) are stored beside it. So the duplicate-assignment check, Emergency Stop, release before reassignment and growspace removal treat a port exactly like any other output, and a port already used as a main AC Infinity grow light is refused by the same check that refuses a main light or switch.
+
+The port is in its desired state when it reports `On` at the saved level inside a window, or `Off` outside one. Any other reading is corrected at the next reconcile, including a level changed by hand and another Active Mode such as `Schedule`. Only an unavailable or unknown port is left alone.
+
+Accepted cost: the port runs no schedule of its own. If Home Assistant or the port's cloud connection is lost while the port is on, it stays on past the end of its window until Growspace Manager can command it again. The controller then applies the state the clock asks for, as ADR-0069 does for any output. A grower who needs a light to go dark without Home Assistant should leave it on the device's onboard schedule as the main light.
