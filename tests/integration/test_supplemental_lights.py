@@ -1452,3 +1452,266 @@ async def test_a_port_without_its_power_control_is_unavailable(
     hass.states.async_set(POWER, "5")
     await hass.async_block_till_done()
     assert (hass.states.get(PORT).state, hass.states.get(POWER).state) == ("On", "7")
+
+
+# --- Windows outside the main-light cycle (#963) ---------------------------
+# The managed cycle is 06:00-00:00 in veg and 06:00-18:00 in flower.
+
+
+def _window(start: tuple[str, int], end: tuple[str, int]) -> dict[str, Any]:
+    return {
+        "start": {"anchor": start[0], "offset_minutes": start[1]},
+        "end": {"anchor": end[0], "offset_minutes": end[1]},
+    }
+
+
+PRE_DAWN = _window(("lights_on", -60), ("lights_on", 30))
+AFTER_OFF = _window(("lights_off", -30), ("lights_off", 60))
+
+
+async def _allow(client: Any, allowed: bool = True) -> dict[str, Any]:
+    return await _command(client, "save_supplemental_outside_cycle", allowed=allowed)
+
+
+async def _status(client: Any) -> dict[str, Any]:
+    result = await _command(client, "get_supplemental_lights")
+    assert result["success"], result
+    return result["result"]
+
+
+async def _clock(
+    hass: HomeAssistant, freezer: FrozenDateTimeFactory, hour: int, minute: int = 0
+) -> None:
+    freezer.move_to(
+        datetime(2026, 1, 12, hour, minute, tzinfo=dt_util.DEFAULT_TIME_ZONE)
+    )
+    async_fire_time_changed(hass)
+    await hass.async_block_till_done()
+
+
+async def test_an_outside_window_needs_the_growspace_opt_in(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Refuse it before the opt-in, run it after, and stop it on opt-out."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        await _clock(hass, freezer, 5, 30)
+        assert (await _status(client))["outside_cycle_allowed"] is False
+        refused = await _save(client, light_patch={"windows": [PRE_DAWN]})
+        assert "outside the planned main-light cycle" in refused["error"]["message"]
+
+        assert (await _allow(client))["success"]
+        assert Growspace.from_dict(
+            growspace.to_dict()
+        ).supplemental_outside_cycle_allowed
+        assert (await _save(client, light_patch={"windows": [PRE_DAWN]}))["success"]
+        assert hass.states.get(ENTITY).state == "on"
+
+        assert (await _allow(client, False))["success"]
+        assert hass.states.get(ENTITY).state == "off"
+        status = await _status(client)
+        assert status["outside_cycle_allowed"] is False
+        assert status["lights"][0]["warnings"] == [
+            "Window 1 is outside the planned main-light cycle."
+        ]
+
+
+@pytest.mark.parametrize(
+    ("window", "resolved", "before", "inside", "last", "after"),
+    [
+        (
+            PRE_DAWN,
+            {"start": "05:00", "end": "06:30"},
+            (4, 59),
+            [(5, 0), (5, 59), (6, 0)],
+            (6, 29),
+            (6, 30),
+        ),
+        (
+            AFTER_OFF,
+            {"start": "17:30", "end": "19:00"},
+            (17, 29),
+            [(17, 30), (18, 0)],
+            (18, 59),
+            (19, 0),
+        ),
+    ],
+)
+async def test_an_outside_window_spans_its_main_light_transition(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    freezer: FrozenDateTimeFactory,
+    window: dict[str, Any],
+    resolved: dict[str, str],
+    before: tuple[int, int],
+    inside: list[tuple[int, int]],
+    last: tuple[int, int],
+    after: tuple[int, int],
+) -> None:
+    """One window runs across lights-on, and one ends after lights-off."""
+    _, coordinator, growspace = tent
+    growspace.environment_config.veg_day_hours = 12
+    async with await hass_ws_client(hass) as client:
+        await _clock(hass, freezer, *before)
+        assert (await _allow(client))["success"]
+        assert (await _save(client, light_patch={"windows": [window]}))["success"]
+        status = (await _status(client))["lights"][0]
+        assert hass.states.get(ENTITY).state == "off"
+        assert status["window"] == resolved
+        assert not status["active"]
+        for moment in (*inside, last):
+            await _clock(hass, freezer, *moment)
+            assert hass.states.get(ENTITY).state == "on", moment
+            status = (await _status(client))["lights"][0]
+            assert status["window"] == resolved
+        await _clock(hass, freezer, *after)
+        assert hass.states.get(ENTITY).state == "off"
+
+
+@pytest.mark.parametrize(
+    ("window", "problem"),
+    [
+        (
+            _window(("lights_on", -721), ("lights_on", 0)),
+            "reaches into the previous main-light cycle",
+        ),
+        (
+            _window(("lights_off", 0), ("lights_off", 721)),
+            "reaches into the next main-light cycle",
+        ),
+        (
+            _window(("lights_on", -720), ("lights_on", 721)),
+            "must not be longer than a day",
+        ),
+    ],
+)
+async def test_an_outside_window_stays_within_the_adjoining_dark_period(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    window: dict[str, Any],
+    problem: str,
+) -> None:
+    """The opt-in covers the night on either side of one main-light cycle."""
+    _, _, growspace = tent
+    growspace.environment_config.veg_day_hours = 12
+    async with await hass_ws_client(hass) as client:
+        assert (await _allow(client))["success"]
+        refused = await _save(client, light_patch={"windows": [window]})
+        assert problem in refused["error"]["message"]
+
+
+async def test_windows_touching_across_two_cycles_run_as_one(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any, freezer: FrozenDateTimeFactory
+) -> None:
+    """Tonight's after-off window hands over to tomorrow's pre-dawn one."""
+    _, _, growspace = tent
+    growspace.environment_config.veg_day_hours = 12
+    windows = [
+        _window(("lights_off", 600), ("lights_off", 660)),
+        _window(("lights_on", -60), ("lights_on", 0)),
+    ]
+    async with await hass_ws_client(hass) as client:
+        await _clock(hass, freezer, 4, 30)
+        assert (await _allow(client))["success"]
+        assert (await _save(client, light_patch={"windows": windows}))["success"]
+        status = (await _status(client))["lights"][0]
+        assert status["active"]
+        assert status["window"] == {"start": "04:00", "end": "06:00"}
+
+
+async def test_only_an_administrator_can_allow_outside_windows(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    hass_read_only_access_token: str,
+    tent: Any,
+) -> None:
+    """The opt-in changes when lights run, so it needs the same right as a save."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass, hass_read_only_access_token) as client:
+        assert "administrator" in (await _allow(client))["error"]["message"]
+    assert not growspace.supplemental_outside_cycle_allowed
+
+
+async def test_a_failed_opt_in_save_keeps_the_previous_choice(tent: Any) -> None:
+    """Persistence failure leaves the growspace as it was."""
+    _, coordinator, growspace = tent
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    coordinator.async_commit.side_effect = OSError("disk full")
+    with pytest.raises(OSError, match="disk full"):
+        await controller.async_save_outside_cycle(True)
+    assert not growspace.supplemental_outside_cycle_allowed
+    coordinator.async_commit.side_effect = None
+    coordinator._data_repository.remove_growspace(growspace.id)
+    with pytest.raises(GrowspaceNotFoundError):
+        await controller.async_save_outside_cycle(True)
+
+
+@pytest.mark.parametrize(
+    ("hold", "authorized"),
+    [
+        (None, True),
+        ("disabled", False),
+        ("ineligible", False),
+        ("override", False),
+        ("not allowed", False),
+        ("after the window", False),
+    ],
+)
+async def test_the_authorized_interval_needs_every_condition(
+    hass: HomeAssistant,
+    hass_ws_client: Any,
+    tent: Any,
+    freezer: FrozenDateTimeFactory,
+    hold: str | None,
+    authorized: bool,
+) -> None:
+    """Only a light Growspace Manager may have on now excuses a lux reading."""
+    _, coordinator, growspace = tent
+    controller = coordinator.services.growspaces.get_supplemental_light_controller(
+        growspace.id
+    )
+    patch: dict[str, Any] = {"windows": [PRE_DAWN]}
+    if hold == "disabled":
+        patch["enabled"] = False
+    if hold == "ineligible":
+        # No live Plant ever satisfies a Stage Requirement.
+        patch["stage_requirement"] = {"stage": "flower"}
+    async with await hass_ws_client(hass) as client:
+        await _clock(hass, freezer, 5, 30)
+        assert (await _allow(client))["success"]
+        assert (await _save(client, light_patch=patch))["success"]
+        if hold == "override":
+            await coordinator.irrigation_safety.async_set_override(
+                growspace.id, Subsystem.LIGHTS, timedelta(hours=1), None
+            )
+        if hold == "not allowed":
+            assert (await _allow(client, False))["success"]
+        if hold == "after the window":
+            await _clock(hass, freezer, 6, 30)
+    assert controller.in_authorized_window(dt_util.now()) is authorized
+
+
+async def test_status_names_the_steering_lights_on_and_its_source(
+    hass: HomeAssistant, hass_ws_client: Any, tent: Any
+) -> None:
+    """Growlights shows which lights-on crop steering follows, and why."""
+    _, _, growspace = tent
+    async with await hass_ws_client(hass) as client:
+        assert (await _status(client))["steering_lights_on"] == {
+            "time": "06:00",
+            "source": "configured",
+        }
+        growspace.light_cycle.detected_lights_on_time = "05:12:00"
+        assert (await _status(client))["steering_lights_on"] == {
+            "time": "05:12",
+            "source": "detected",
+        }
+        assert (await _allow(client))["success"]
+        assert (await _status(client))["steering_lights_on"] == {
+            "time": "06:00",
+            "source": "planned",
+        }

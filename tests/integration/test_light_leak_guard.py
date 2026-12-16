@@ -9,9 +9,11 @@ import pytest
 
 from custom_components.growspace_manager.const import (
     CATEGORY_ALERT,
+    DOMAIN,
     EVENT_GROWSPACE_LOG_ENTRY,
     NotificationTier,
 )
+from custom_components.growspace_manager.coordinator_builder import CoordinatorBuilder
 from custom_components.growspace_manager.grow_light_coordinator import (
     GrowLightCoordinator,
 )
@@ -19,12 +21,18 @@ from custom_components.growspace_manager.models import (
     ACInfinityGrowLight,
     EnvironmentConfig,
     GrowLightConfig,
+    Growspace,
     LightLeakConfig,
 )
 from custom_components.growspace_manager.notification_manager import NotificationManager
+from custom_components.growspace_manager.supplemental_light_coordinator import (
+    SupplementalLightCoordinator,
+)
+from homeassistant.config_entries import ConfigEntryState
 from homeassistant.const import ATTR_ENTITY_ID
 from homeassistant.core import HomeAssistant
 from homeassistant.util import dt as dt_util
+from tests.common import MockConfigEntry
 
 _MODULE = "custom_components.growspace_manager.grow_light_coordinator"
 _SENSOR = "sensor.tent_lux"
@@ -121,6 +129,7 @@ def _make_guard(
     main.services.growspaces.get_growspace_plants.return_value = (
         [_FLOWERING] if plants is None else plants
     )
+    main.services.growspaces.get_supplemental_light_controller.return_value = None
     main.services.notifications.manager.async_send_notification = AsyncMock()
     return GrowLightCoordinator(hass, MagicMock(), "gs1", main), main
 
@@ -507,3 +516,94 @@ def test_light_leak_tier_is_never_on_cooldown() -> None:
     now = dt_util.utcnow()
     assert manager._is_on_cooldown("gs1", NotificationTier.CRITICAL, now)
     assert not manager._is_on_cooldown("gs1", NotificationTier.LIGHT_LEAK, now)
+
+
+# ---------------------------------------------------------------------------
+# Authorized Supplemental Light Windows (#963)
+# ---------------------------------------------------------------------------
+
+
+def _authorize(main: MagicMock, authorized: bool) -> None:
+    controller = MagicMock()
+    controller.in_authorized_window.return_value = authorized
+    main.services.growspaces.get_supplemental_light_controller.return_value = controller
+
+
+async def test_authorized_window_pauses_lux_and_resumes_at_its_end(
+    mock_hass: MagicMock,
+) -> None:
+    """Lux is no evidence inside the interval and is evidence again after it."""
+    env = _make_env(debounce_seconds=0)
+    guard, main = _make_guard(mock_hass, env)
+    _wire_states(mock_hass, {_SENSOR: "80"})
+    with patch(f"{_MODULE}.dt_util.now", return_value=_NIGHT):
+        _authorize(main, True)
+        await guard._async_check_light_leak()
+        _notify(main).assert_not_awaited()
+        _authorize(main, False)
+        await guard._async_check_light_leak()
+    _notify(main).assert_awaited_once()
+
+
+async def test_authorized_window_still_checks_the_managed_main_light(
+    mock_hass: MagicMock,
+) -> None:
+    """The main light itself being on in the dark is a leak in any window."""
+    env = _make_env(
+        controller=True, growlight_entities=["switch.main"], debounce_seconds=0
+    )
+    guard, main = _make_guard(mock_hass, env)
+    _wire_states(mock_hass, {_SENSOR: "80", "switch.main": "on"})
+    _authorize(main, True)
+    with patch(f"{_MODULE}.dt_util.now", return_value=_NIGHT):
+        await guard._async_check_light_leak()
+    message = _notify(main).await_args.args[2]
+    assert "grow light still on: switch.main" in message
+    assert _SENSOR not in message
+
+
+async def test_a_lux_episode_is_paused_rather_than_called_ended(
+    mock_hass: MagicMock,
+) -> None:
+    """A leak open when a window starts is not logged as over, and re-alerts."""
+    env = _make_env(debounce_seconds=0)
+    guard, main = _make_guard(mock_hass, env)
+    _wire_states(mock_hass, {_SENSOR: "80"})
+    with patch(f"{_MODULE}.dt_util.now", return_value=_NIGHT):
+        _authorize(main, False)
+        await guard._async_check_light_leak()
+        _authorize(main, True)
+        await guard._async_check_light_leak()
+        messages = [
+            call.args[1]["message"] for call in mock_hass.bus.async_fire.call_args_list
+        ]
+        assert "Light leak check paused" in messages[-1]
+        _authorize(main, False)
+        await guard._async_check_light_leak()
+    assert _notify(main).await_count == 2
+
+
+async def test_startup_check_can_ask_the_supplemental_light_controller(
+    hass: HomeAssistant,
+) -> None:
+    """A restart inside a window must not read its light as a leak."""
+    entry = MockConfigEntry(domain=DOMAIN, state=ConfigEntryState.LOADED)
+    entry.add_to_hass(hass)
+    coordinator = CoordinatorBuilder(hass, entry).build(
+        data={}, options={}, strain_library=MagicMock(), seedfinder_scraper=MagicMock()
+    )
+    growspace = Growspace(id="gs1", name="Test Tent")
+    coordinator._data_repository.add_growspace(growspace)
+    seen: list[object] = []
+
+    async def record(_self: GrowLightCoordinator) -> None:
+        seen.append(
+            coordinator.services.growspaces.get_supplemental_light_controller("gs1")
+        )
+
+    with patch.object(GrowLightCoordinator, "async_setup", record):
+        await coordinator._subsystem_manager.async_setup_growspace_sub_coordinators(
+            "gs1", growspace
+        )
+    assert isinstance(seen[0], SupplementalLightCoordinator)
+    coordinator._subsystem_manager.teardown_growspace_sub_coordinators("gs1")

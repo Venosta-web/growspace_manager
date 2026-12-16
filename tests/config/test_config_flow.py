@@ -2438,6 +2438,7 @@ async def test_options_flow_select_growspace_for_irrigation_submit(
         environment_config=EnvironmentConfig(),
         default_zone=IrrigationZone(id="default"),
         irrigation_config=IrrigationConfig(),
+        supplemental_outside_cycle_allowed=False,
         light_cycle=LightCycle(),
     )
     # mock_gs.irrigation_config = {} # REMOVED: Must use dataclass
@@ -3190,6 +3191,7 @@ async def test_options_flow_irrigation_save_clears_pumps(
     mock_gs = Mock(
         name="GS1",
         irrigation_config=mock_irrigation_config,
+        supplemental_outside_cycle_allowed=False,
         light_cycle=LightCycle(),
         default_zone=IrrigationZone(id="default"),
         environment_config=EnvironmentConfig(),

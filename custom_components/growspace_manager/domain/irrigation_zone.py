@@ -48,6 +48,8 @@ from custom_components.growspace_manager.models.irrigation_zone import (
     grid_cells,
 )
 
+from .supplemental_light_schedule import planned_steering_lights_on
+
 if TYPE_CHECKING:
     from custom_components.growspace_manager.models import Growspace
 
@@ -148,7 +150,9 @@ def effective_strategy(
     values.update(
         {name: getattr(growspace.light_cycle, name) for name in LIGHT_CYCLE_FIELDS}
     )
-    return IrrigationStrategy(**values)
+    return IrrigationStrategy(
+        **values, planned_lights_on_time=planned_steering_lights_on(growspace)
+    )
 
 
 def apply_effective_irrigation(

@@ -1,10 +1,16 @@
 """Tests for the Light Cycle Tracker."""
 
-from datetime import time
+from datetime import UTC, date, datetime, time
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
+from custom_components.growspace_manager.domain.irrigation_zone import (
+    effective_strategy,
+)
+from custom_components.growspace_manager.domain.steering_phase import (
+    phase_boundary_times,
+)
 from custom_components.growspace_manager.light_cycle_tracker import LightCycleTracker
 from custom_components.growspace_manager.models import (
     EnvironmentConfig,
@@ -112,6 +118,39 @@ async def test_lights_on_transition_writes_detected_lights_on_time(
 
     assert growspace.light_cycle.detected_lights_on_time == "09:15:30"
     mock_main_coordinator.async_commit.assert_awaited_once()
+
+
+async def test_a_pre_dawn_supplemental_light_does_not_shift_crop_steering(
+    mock_hass: MagicMock,
+    mock_main_coordinator: MagicMock,
+    growspace: Growspace,
+    mock_track_state_change_event: MagicMock,
+) -> None:
+    """The sensor sees the supplemental light at 07:00; steering stays on 08:00."""
+    growspace.environment_config.growlight_config.enabled = True
+    growspace.environment_config.growlight_entities = ["light.main"]
+    growspace.light_cycle.detected_lights_on_time = "07:58:00"
+    growspace.supplemental_outside_cycle_allowed = True
+    mock_main_coordinator.growspaces = {"gs1": growspace}
+    tracker = LightCycleTracker(mock_hass, "gs1", mock_main_coordinator)
+    await tracker.async_setup()
+
+    with patch(
+        "custom_components.growspace_manager.light_cycle_tracker.dt_util.now",
+        return_value=MagicMock(time=lambda: time(7, 0)),
+    ):
+        await fire_state_change(tracker, "sensor.light1", "off", "on")
+        boundaries = phase_boundary_times(
+            effective_strategy(growspace), 12, date(2026, 1, 12), UTC
+        )
+        assert boundaries.lights_on == datetime(2026, 1, 12, 8, 0, tzinfo=UTC)
+        # Nothing false is left behind for after the opt-in is withdrawn.
+        assert growspace.light_cycle.detected_lights_on_time == "07:58:00"
+        mock_main_coordinator.async_commit.assert_not_awaited()
+
+        growspace.supplemental_outside_cycle_allowed = False
+        await fire_state_change(tracker, "sensor.light1", "off", "on")
+    assert growspace.light_cycle.detected_lights_on_time == "07:00:00"
 
 
 async def test_no_write_when_auto_light_tracking_disabled(

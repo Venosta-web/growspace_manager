@@ -366,6 +366,11 @@ class GrowLightCoordinator:
             illuminance=illuminance,
             threshold_lux=cfg.threshold_lux,
         )
+        # A lux sensor cannot tell a leak from a Supplemental Light that is
+        # meant to be on, so it is no evidence until the window ends.
+        lux_paused = LeakCause.ILLUMINANCE in causes and self._supplemental_window(now)
+        if lux_paused:
+            causes -= {LeakCause.ILLUMINANCE}
 
         await self._read_back_switch_off(now, lit, watching=watching)
 
@@ -376,7 +381,18 @@ class GrowLightCoordinator:
         if transition is EpisodeTransition.CONFIRMED:
             await self._alert_light_leak(env, causes, lit, illuminance)
         elif transition is EpisodeTransition.CLEARED:
-            self._log_light_leak("Light leak ended", duration)
+            self._log_light_leak(
+                "Light leak check paused for a Supplemental Light Window"
+                if lux_paused
+                else "Light leak ended",
+                duration,
+            )
+
+    def _supplemental_window(self, now: datetime) -> bool:
+        """Whether an eligible, authorized Supplemental Light Window is running."""
+        growspaces = self.main_coordinator.services.growspaces
+        controller = growspaces.get_supplemental_light_controller(self.growspace_id)
+        return controller is not None and controller.in_authorized_window(now)
 
     async def _alert_light_leak(
         self,

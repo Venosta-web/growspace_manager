@@ -116,6 +116,15 @@ def test_boundaries_prefer_detected_lights_on() -> None:
     assert boundaries.lights_on == _at(5)
 
 
+def test_boundaries_prefer_planned_lights_on_over_detected() -> None:
+    """A pre-dawn Supplemental Light can trip the sensor, so the plan wins."""
+    strategy = _strategy(
+        detected_lights_on_time="05:00:00", planned_lights_on_time="06:00"
+    )
+    boundaries = phase_boundary_times(strategy, 12, _at(12).date(), UTC)
+    assert boundaries.lights_on == _at(6)
+
+
 def test_boundaries_day_hours_shift_lights_off_and_p2_stop() -> None:
     boundaries = phase_boundary_times(_strategy(), 18, _at(12).date(), UTC)
     assert boundaries.lights_off == _at(0, 0, day=16)

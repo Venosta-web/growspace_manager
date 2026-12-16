@@ -30,6 +30,7 @@ if TYPE_CHECKING:
 _GET = f"{DOMAIN}/get_supplemental_lights"
 _SAVE = f"{DOMAIN}/save_supplemental_light"
 _SAVE_SCHEDULE = f"{DOMAIN}/save_external_main_light_schedule"
+_SAVE_OUTSIDE_CYCLE = f"{DOMAIN}/save_supplemental_outside_cycle"
 _CLOCK = vol.All(str, vol.Match(r"^([01]\d|2[0-3]):[0-5]\d$"))
 _SCHEDULE = vol.Any(
     None,
@@ -114,6 +115,15 @@ async def _save_schedule(
     )
 
 
+async def _save_outside_cycle(
+    _hass: HomeAssistant, coordinator: GrowspaceCoordinator, msg: dict[str, Any]
+) -> None:
+    _require_admin(msg)
+    await _controller(coordinator, msg["growspace_id"]).async_save_outside_cycle(
+        msg["allowed"]
+    )
+
+
 COMMANDS = [
     WSCommand(
         _GET,
@@ -145,6 +155,18 @@ COMMANDS = [
                 vol.Required("type"): _SAVE_SCHEDULE,
                 vol.Required("growspace_id"): str,
                 vol.Required("schedule"): _SCHEDULE,
+            }
+        ),
+        actor=True,
+    ),
+    WSCommand(
+        _SAVE_OUTSIDE_CYCLE,
+        _save_outside_cycle,
+        websocket_api.BASE_COMMAND_MESSAGE_SCHEMA.extend(
+            {
+                vol.Required("type"): _SAVE_OUTSIDE_CYCLE,
+                vol.Required("growspace_id"): str,
+                vol.Required("allowed"): bool,
             }
         ),
         actor=True,

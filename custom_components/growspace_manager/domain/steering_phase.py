@@ -216,8 +216,7 @@ def phase_boundary_times(
     tz: tzinfo | None,
 ) -> SteeringPhaseBoundaries:
     """Return the crop-steering phase boundary datetimes anchored on reference_date."""
-    lights_on_source = strategy.detected_lights_on_time or strategy.lights_on_time
-    lights_on = _parse_lights_on(lights_on_source)
+    lights_on = _parse_lights_on(strategy.steering_lights_on()[0])
 
     lights_on_dt = datetime.combine(reference_date, lights_on, tzinfo=tz)
     p0_end_dt = lights_on_dt + timedelta(minutes=strategy.p0_duration_minutes)

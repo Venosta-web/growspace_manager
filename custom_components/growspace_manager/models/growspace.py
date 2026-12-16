@@ -768,6 +768,9 @@ class Growspace(BaseModel):
     # Anchors Supplemental Light Windows only while Growspace Manager does not
     # control the main light; see [[External Main-Light Schedule]].
     external_main_light_schedule: ExternalMainLightSchedule | None = None
+    # Opt-in for windows before planned lights-on or after planned lights-off.
+    # While set, crop steering follows planned main lights-on (ADR-0074).
+    supplemental_outside_cycle_allowed: bool = False
     growspace_type: GrowspaceType = field(default=GrowspaceType.FLOWER)
     setup_preset: str | None = None
     # Offered Setup Modules, stamped by a Setup Preset (domain/setup_preset.py).

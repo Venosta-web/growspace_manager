@@ -10,6 +10,8 @@ from homeassistant.const import STATE_UNAVAILABLE, STATE_UNKNOWN
 from homeassistant.core import HomeAssistant, State
 from homeassistant.util.dt import as_utc, now, utcnow
 
+from .domain.irrigation_zone import effective_strategy
+
 if TYPE_CHECKING:
     from homeassistant.components.recorder import Recorder
 
@@ -45,10 +47,10 @@ class CropSteeringHistoryAnalyzer:
 
     async def async_get_history(self, growspace: Growspace) -> dict[str, Any]:
         """Build the crop steering history response for a growspace."""
-        lights = growspace.light_cycle
-        lights_on_source = lights.detected_lights_on_time or lights.lights_on_time
+        # The same lights-on the phase machine steers by, so the two stay aligned.
+        lights_on_time, _ = effective_strategy(growspace).steering_lights_on()
         lights_on_local = datetime.combine(
-            now().date(), _parse_lights_on_time(lights_on_source), tzinfo=now().tzinfo
+            now().date(), _parse_lights_on_time(lights_on_time), tzinfo=now().tzinfo
         )
         lights_on = as_utc(lights_on_local)
         anchor = lights_on - _ANCHOR_LEAD
