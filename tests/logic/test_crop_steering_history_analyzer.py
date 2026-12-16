@@ -13,6 +13,7 @@ from custom_components.growspace_manager.crop_steering_history import (
 )
 from custom_components.growspace_manager.models import (
     EnvironmentConfig,
+    GrowLightConfig,
     Growspace,
     IrrigationStrategy,
 )
@@ -83,6 +84,36 @@ async def test_async_get_history_anchor_prefers_detected_lights_on_time(
     result = await analyzer.async_get_history(growspace)
 
     assert result["lights_on"] == "2026-06-07T07:00:00+00:00"
+
+
+@patch(
+    "custom_components.growspace_manager.crop_steering_history.get_recorder_instance"
+)
+@pytest.mark.asyncio
+@freeze_time("2026-06-07 10:00:00")
+async def test_async_get_history_anchors_on_the_plan_steering_follows(
+    mock_get_recorder, analyzer, mock_hass
+) -> None:
+    """With outside-cycle windows allowed, history uses planned main lights-on."""
+    mock_get_recorder.return_value.async_add_executor_job = AsyncMock(return_value={})
+    growspace = zoned(
+        Growspace(
+            id="tent1",
+            name="Tent 1",
+            environment_config=EnvironmentConfig(
+                growlight_config=GrowLightConfig(enabled=True),
+                growlight_entities=["light.main"],
+            ),
+            supplemental_outside_cycle_allowed=True,
+        ),
+        strategy=IrrigationStrategy(
+            lights_on_time="06:00:00", detected_lights_on_time="05:00:00"
+        ),
+    )
+
+    result = await analyzer.async_get_history(growspace)
+
+    assert result["lights_on"] == "2026-06-07T06:00:00+00:00"
 
 
 @patch(

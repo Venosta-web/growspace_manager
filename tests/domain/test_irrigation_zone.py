@@ -38,6 +38,9 @@ from custom_components.growspace_manager.models import (
     SteeringStrategy,
     grid_cells,
 )
+from custom_components.growspace_manager.models.supplemental_light import (
+    ExternalMainLightSchedule,
+)
 
 
 def _v1_growspace(**overrides: Any) -> dict[str, Any]:
@@ -359,6 +362,39 @@ def test_effective_views_put_both_halves_back_together() -> None:
         "substrate_temperature_sensors": ["sensor.substrate_t"],
     }
     assert set(effective_environment_probes(growspace)) == set(ZONE_ENVIRONMENT_FIELDS)
+
+
+@pytest.mark.parametrize(
+    ("allowed", "managed", "external", "expected"),
+    [
+        (False, True, None, ("06:32:00", "detected")),
+        (True, True, None, ("06:30:00", "planned")),
+        # An External Main-Light Schedule is the plan when nothing is managed.
+        (True, False, "18:00", ("18:00", "planned")),
+        (True, True, "18:00", ("06:30:00", "planned")),
+        # No plan, or an unreadable one, anchors no window either.
+        (True, False, None, ("06:32:00", "detected")),
+        (True, False, "soon", ("06:32:00", "detected")),
+    ],
+)
+def test_steering_follows_the_plan_while_outside_windows_are_allowed(
+    allowed: bool, managed: bool, external: str | None, expected: tuple[str, str]
+) -> None:
+    """The opt-in swaps the lights-on, and an edited view never stores it."""
+    growspace = Growspace.from_dict(migrate_growspace_document(_v1_growspace()))
+    growspace.supplemental_outside_cycle_allowed = allowed
+    growspace.environment_config.growlight_config.enabled = managed
+    growspace.environment_config.growlight_entities = ["light.main"]
+    if external:
+        growspace.external_main_light_schedule = ExternalMainLightSchedule(
+            external, "06:00"
+        )
+    before = growspace.light_cycle.to_dict()
+
+    strategy = effective_strategy(growspace)
+    assert strategy.steering_lights_on() == expected
+    apply_effective_irrigation(growspace, effective_config(growspace), strategy)
+    assert growspace.light_cycle.to_dict() == before
 
 
 def test_a_view_is_detached_until_it_is_applied() -> None:

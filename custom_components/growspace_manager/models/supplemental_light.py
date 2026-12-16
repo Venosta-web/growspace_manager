@@ -23,7 +23,10 @@ class LightWindowEndpoint:
 
 @dataclass(frozen=True, slots=True)
 class SupplementalLightWindow:
-    """One recurring window within the main photoperiod."""
+    """One recurring window, placed around one main-light cycle.
+
+    It stays within the cycle unless the growspace allows windows outside it.
+    """
 
     start: LightWindowEndpoint
     end: LightWindowEndpoint

@@ -652,6 +652,7 @@
     ]),
     'supplemental_lights': list([
     ]),
+    'supplemental_outside_cycle_allowed': False,
     'vision_checkup_history': list([
     ]),
     'water_usage': dict({

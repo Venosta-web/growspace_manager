@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field, fields
+from enum import StrEnum
 from typing import Any
 
 from custom_components.growspace_manager.const import (
@@ -233,6 +234,14 @@ class SteeringStrategy(BaseModel):
         self.p2_shot_interval_minutes = value
 
 
+class LightsOnSource(StrEnum):
+    """Where the lights-on that anchors the steering day came from."""
+
+    PLANNED = "planned"
+    DETECTED = "detected"
+    CONFIGURED = "configured"
+
+
 @dataclass(slots=True)
 class LightCycle(BaseModel):
     """When a growspace's lights come on, which its zones all steer by.
@@ -257,11 +266,28 @@ class IrrigationStrategy(SteeringStrategy):
     the payload that shows it, and split back by ``apply_effective_irrigation``
     after an edit. Its shape is the pre-zones ``irrigation_strategy``, so the
     wire, recipes and every steering computation read exactly what they did.
+
+    ``planned_lights_on_time`` is derived rather than stored: planned main
+    lights-on while the growspace allows Supplemental Light Windows outside the
+    main-light cycle, else ``None`` (ADR-0074). Nothing splits it back.
     """
 
     lights_on_time: str = "06:00:00"
     auto_light_tracking: bool = False
     detected_lights_on_time: str | None = None
+    planned_lights_on_time: str | None = None
+
+    def steering_lights_on(self) -> tuple[str, LightsOnSource]:
+        """Return the lights-on the steering day starts at, and where it is from.
+
+        The one place the precedence is written: planned, then detected, then
+        configured.
+        """
+        if self.planned_lights_on_time:
+            return self.planned_lights_on_time, LightsOnSource.PLANNED
+        if self.detected_lights_on_time:
+            return self.detected_lights_on_time, LightsOnSource.DETECTED
+        return self.lights_on_time, LightsOnSource.CONFIGURED
 
 
 @dataclass(slots=True)

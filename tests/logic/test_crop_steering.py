@@ -217,6 +217,7 @@ def _make_coordinator(
 
     # Growspace
     growspace = MagicMock()
+    growspace.supplemental_outside_cycle_allowed = False
     growspace.default_zone.strategy.enabled = irrigation_enabled
     growspace.default_zone.strategy.target_vwc_percent = target_vwc
     growspace.default_zone.strategy.maintenance_dryback_percent = maintenance_dryback

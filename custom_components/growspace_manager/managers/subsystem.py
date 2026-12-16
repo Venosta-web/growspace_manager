@@ -148,9 +148,11 @@ class SubsystemManager:
             GrowLightCoordinator(self.hass, self.entry, growspace_id, self.coordinator),
             SupplementalLightCoordinator(self.coordinator, growspace_id),
         ]
+        # Published before setup: the Light Leak Guard's start-up check asks the
+        # Supplemental Light controller whether one of its windows is running.
+        self.environment_controllers[growspace_id] = controllers
         for controller in controllers:
             await controller.async_setup()
-        self.environment_controllers[growspace_id] = controllers
 
     def teardown_growspace_sub_coordinators(self, growspace_id: str) -> None:
         """Cancel and drop the sub-coordinators of a single growspace.

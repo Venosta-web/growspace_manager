@@ -25,6 +25,7 @@ from .actuator_driver import (
     resolve_actuator_driver,
 )
 from .const import DOMAIN
+from .domain.irrigation_zone import effective_strategy
 from .domain.light_schedule import resolve_photoperiod_hours
 from .domain.manual_override import Subsystem
 from .domain.supplemental_light_eligibility import ineligibility, requirement_problem
@@ -34,6 +35,7 @@ from .domain.supplemental_light_schedule import (
     MainLightCycle,
     current_or_next_period,
     external_cycle,
+    main_light_managed,
     resolve_windows,
 )
 from .exceptions import GrowspaceNotFoundError
@@ -151,17 +153,11 @@ class SupplementalLightCoordinator:
             self.hass, self.async_reconcile(), "supplemental_light_reconcile"
         )
 
-    def _main_light_managed(self) -> bool:
-        env = self._growspace.environment_config
-        return env.growlight_config.enabled and bool(
-            env.growlight_entities or env.growlight_ac_infinity_devices
-        )
-
     def _cycle(self, now: datetime) -> MainLightCycle | None:
         """Anchor on the managed schedule, else on the externally planned times."""
         space = self._growspace
         env = space.environment_config
-        if not self._main_light_managed():
+        if not main_light_managed(space):
             schedule = space.external_main_light_schedule
             try:
                 return external_cycle(schedule) if schedule else None
@@ -279,12 +275,37 @@ class SupplementalLightCoordinator:
             port is None or self._reported_level(light) == port.on_level
         )
 
+    def _resolve(
+        self, light: SupplementalLight, cycle: MainLightCycle
+    ) -> tuple[list[LightPeriod], list[str]]:
+        return resolve_windows(
+            light.windows,
+            cycle.duration_minutes,
+            allow_outside=self._growspace.supplemental_outside_cycle_allowed,
+        )
+
+    def in_authorized_window(self, now: datetime) -> bool:
+        """Whether any Supplemental Light is meant to be on by schedule now.
+
+        Answers from configuration and the clock alone, not from what an output
+        reports, so light left on past its window is not excused.
+        """
+        if self._hold_reason():
+            return False
+        cycle = self._cycle(now)
+        return any(
+            light.enabled
+            and self._ownership_problem(light) is None
+            and self._should_run(light, now, cycle).running
+            for light in self._growspace.supplemental_lights
+        )
+
     def _period(
         self, light: SupplementalLight, now: datetime, cycle: MainLightCycle | None
     ) -> tuple[LightPeriod | None, bool, list[str]]:
         if cycle is None:
             return None, False, []
-        periods, reasons = resolve_windows(light.windows, cycle.duration_minutes)
+        periods, reasons = self._resolve(light, cycle)
         elapsed = (now.hour * 60 + now.minute - cycle.start_minute) % DAY_MINUTES
         period, running = current_or_next_period(periods, elapsed)
         return period, running, reasons
@@ -330,6 +351,7 @@ class SupplementalLightCoordinator:
                 }
             )
         schedule = self._growspace.external_main_light_schedule
+        lights_on, source = effective_strategy(self._growspace).steering_lights_on()
         return {
             "cycle": (
                 {
@@ -339,8 +361,11 @@ class SupplementalLightCoordinator:
                 if cycle
                 else None
             ),
-            "main_light_managed": self._main_light_managed(),
+            "main_light_managed": main_light_managed(self._growspace),
             "external_main_light_schedule": schedule.to_dict() if schedule else None,
+            "outside_cycle_allowed": self._growspace.supplemental_outside_cycle_allowed,
+            # Always the lights-on crop steering follows, so Growlights can show it.
+            "steering_lights_on": {"time": lights_on[:5], "source": source.value},
             "lights": lights,
         }
 
@@ -511,7 +536,7 @@ class SupplementalLightCoordinator:
         cycle = self._cycle(dt_util.now())
         if cycle is None:
             raise ValueError(_NO_MAIN_CYCLE)
-        _, reasons = resolve_windows(light.windows, cycle.duration_minutes)
+        _, reasons = self._resolve(light, cycle)
         if reasons:
             raise ValueError(" ".join(reasons))
 
@@ -537,6 +562,27 @@ class SupplementalLightCoordinator:
                 await self.coordinator.services.save()
             except Exception:
                 space.external_main_light_schedule = previous
+                raise
+        await self.async_reconcile()
+
+    async def async_save_outside_cycle(self, allowed: bool) -> None:
+        """Persist the growspace's opt-in and follow it at once.
+
+        Withdrawing it keeps the outside windows stored and skips them, so an
+        output one of them has on is switched off by the reconcile.
+        """
+        async with lighting_assignment_lock(self.hass):
+            space = self.coordinator.growspaces.get(self.growspace_id)
+            if space is None:
+                raise GrowspaceNotFoundError(
+                    f"Growspace {self.growspace_id} not found."
+                )
+            previous = space.supplemental_outside_cycle_allowed
+            space.supplemental_outside_cycle_allowed = allowed
+            try:
+                await self.coordinator.services.save()
+            except Exception:
+                space.supplemental_outside_cycle_allowed = previous
                 raise
         await self.async_reconcile()
 

@@ -10,6 +10,8 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.event import async_track_state_change_event
 from homeassistant.util import dt as dt_util
 
+from .domain.supplemental_light_schedule import planned_steering_lights_on
+
 if TYPE_CHECKING:
     from .coordinator import GrowspaceCoordinator
 
@@ -51,6 +53,18 @@ class LightCycleTracker:
         env = getattr(growspace, "environment_config", None)
         return list(getattr(env, "light_sensors", []) if env else [])
 
+    def _planned_anchor(self) -> bool:
+        """Whether crop steering follows planned main lights-on (ADR-0074).
+
+        A light sensor cannot tell a Supplemental Light from the main one, so
+        a transition seen while outside-cycle windows are allowed is not
+        recorded: it would outlive the opt-in as a false lights-on.
+        """
+        growspace = self.main_coordinator.growspaces.get(self.growspace_id)
+        return (
+            growspace is not None and planned_steering_lights_on(growspace) is not None
+        )
+
     def _is_sensor_on(self, entity_id: str, state_str: str, domain: str) -> bool | None:
         """Return True/False for on/off; None if unavailable/unknown."""
         if state_str in (STATE_UNAVAILABLE, STATE_UNKNOWN):
@@ -91,7 +105,7 @@ class LightCycleTracker:
 
         self._last_states[entity_id] = new_val
 
-        if old_val is False and new_val is True:
+        if old_val is False and new_val is True and not self._planned_anchor():
             await self._record_lights_on()
 
     async def _record_lights_on(self) -> None:

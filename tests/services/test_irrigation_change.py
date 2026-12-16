@@ -50,6 +50,7 @@ def _coordinator(growspace: Growspace) -> SimpleNamespace:
         "active_steering_phase",
         "phase_changed_at",
         "detected_lights_on_time",
+        "planned_lights_on_time",
         "declared_steering_mode",
     ],
 )

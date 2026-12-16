@@ -177,6 +177,7 @@ class IrrigationStrategyData(TypedDict, total=False):
     shot_interval_minutes: int
     auto_light_tracking: bool
     detected_lights_on_time: str | None
+    planned_lights_on_time: str | None
 
 
 class GrowspaceData(TypedDict, total=False):
