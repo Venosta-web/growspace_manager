@@ -20,7 +20,7 @@ Two parsing strictnesses on purpose:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, time, timedelta
+from datetime import UTC, datetime, time, timedelta
 from typing import Any
 
 ScheduleItem = dict[str, Any]
@@ -116,19 +116,33 @@ def schedulable_events(items: list[ScheduleItem]) -> SchedulableEvents:
     return SchedulableEvents(valid=list(by_time.values()), malformed=malformed)
 
 
+def _next_slot(slot: time, now: datetime) -> datetime:
+    """Return a slot's next instant in UTC for comparison across clock changes."""
+    local = datetime.combine(now.date(), slot, tzinfo=now.tzinfo)
+    if now.tzinfo is None:
+        return local if local > now else local + timedelta(days=1)
+
+    after = now.astimezone(UTC)
+    while True:
+        # A repeated hour has two instants. A skipped time has none, as
+        # neither fold round-trips through UTC to the requested wall time.
+        for fold in (0, 1):
+            instant = local.replace(fold=fold).astimezone(UTC)
+            if instant > after and instant.astimezone(now.tzinfo) == local:
+                return instant
+        local += timedelta(days=1)
+
+
 def next_occurrence(items: list[ScheduleItem], now: datetime) -> datetime | None:
     """Project the soonest future occurrence of any entry, or None.
 
-    A time earlier than ``now`` today rolls to tomorrow. Malformed entries
-    are skipped.
+    Entries use the wall clock in ``now``'s timezone. Skip malformed entries
+    and local times skipped by a daylight saving transition.
     """
-    soonest: datetime | None = None
-    for parsed, _item in schedulable_events(items).valid:
-        candidate = datetime.combine(now.date(), parsed, tzinfo=now.tzinfo)
-        if candidate <= now:
-            candidate = datetime.combine(
-                now.date() + timedelta(days=1), parsed, tzinfo=now.tzinfo
-            )
-        if soonest is None or candidate < soonest:
-            soonest = candidate
-    return soonest
+    soonest = min(
+        (_next_slot(slot, now) for slot, _ in schedulable_events(items).valid),
+        default=None,
+    )
+    if soonest is None or now.tzinfo is None:
+        return soonest
+    return soonest.astimezone(now.tzinfo)

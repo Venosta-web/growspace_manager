@@ -6,6 +6,7 @@ Pure time-schedule rules — plain values in, verdicts out, no hass.
 from __future__ import annotations
 
 from datetime import UTC, datetime, time
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -123,3 +124,34 @@ def test_next_occurrence_empty_or_malformed_is_none() -> None:
     now = datetime(2026, 7, 7, 12, 0, tzinfo=UTC)
     assert next_occurrence([], now) is None
     assert next_occurrence([{"time": "junk"}], now) is None
+
+
+def test_next_occurrence_at_current_second_rolls_forward() -> None:
+    """An exact match is already due, even for an unzoned clock."""
+    now = datetime(2026, 12, 16, 9, 0)
+    assert next_occurrence([{"time": "09:00"}], now) == datetime(2026, 12, 17, 9, 0)
+
+
+def test_next_occurrence_skips_missing_spring_hour() -> None:
+    """Berlin jumps from 01:59 to 03:00, so there is no 02:30 run today."""
+    now = datetime(2026, 3, 29, 1, 45, tzinfo=ZoneInfo("Europe/Berlin"))
+    result = next_occurrence([{"time": "02:30:00"}], now)
+    assert result is not None
+    assert result.isoformat() == "2026-03-30T02:30:00+02:00"
+
+
+@pytest.mark.parametrize(
+    ("times", "expected"),
+    [
+        (["02:30"], "2026-10-25T02:30:00+01:00"),
+        (["02:30", "02:50"], "2026-10-25T02:50:00+02:00"),
+    ],
+)
+def test_next_occurrence_orders_repeated_hour_by_instant(
+    times: list[str], expected: str
+) -> None:
+    """At the first 02:45, the first 02:50 precedes the second 02:30."""
+    now = datetime(2026, 10, 25, 2, 45, tzinfo=ZoneInfo("Europe/Berlin"))
+    result = next_occurrence([{"time": slot} for slot in times], now)
+    assert result is not None
+    assert result.isoformat() == expected

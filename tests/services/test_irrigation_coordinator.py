@@ -6,7 +6,9 @@ import contextlib
 from datetime import datetime, timedelta
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from zoneinfo import ZoneInfo
 
+from freezegun.api import FrozenDateTimeFactory
 import pytest
 
 from custom_components.growspace_manager.const import DOMAIN
@@ -19,12 +21,14 @@ from custom_components.growspace_manager.models import (
     GrowspaceIrrigationConfig,
     IrrigationConfig,
     IrrigationTank,
+    IrrigationZone,
 )
 from custom_components.growspace_manager.tank_monitor import TankLevelMonitor
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant, State, callback
 from homeassistant.exceptions import ServiceValidationError
 from homeassistant.util.dt import utcnow
+from tests.conftest import _orig_set_default_time_zone
 
 # This suite shares one `hass.states` mock across every sensor, so it
 # cannot model the pump's own state; its OFF readback is answered for them.
@@ -1205,18 +1209,68 @@ async def test_last_cycle_timestamp_set_after_run_pump_cycle(
 # --- next_scheduled_cycle Tests ---
 
 
-async def test_next_scheduled_cycle_returns_next_future_time(
-    mock_hass: MagicMock, mock_config_entry: MagicMock, mock_main_coordinator: MagicMock
+@pytest.mark.parametrize(
+    ("now", "expected"),
+    [
+        ("2026-12-16T22:00:00+00:00", "2026-12-17T08:00:00+00:00"),
+        # The next morning uses the new offset after the clocks change.
+        ("2026-03-28T22:00:00+00:00", "2026-03-29T07:00:00+00:00"),
+    ],
+)
+async def test_next_scheduled_cycle_uses_home_assistant_local_time(
+    mock_hass: MagicMock,
+    mock_config_entry: MagicMock,
+    mock_main_coordinator: MagicMock,
+    freezer: FrozenDateTimeFactory,
+    now: str,
+    expected: str,
 ) -> None:
-    """Test that next_scheduled_cycle returns the next irrigation time after now."""
+    """Tomorrow's 09:00 Berlin run is due at 08:00 UTC in winter, 07:00 in summer."""
+    _orig_set_default_time_zone(ZoneInfo("Europe/Berlin"))
+    freezer.move_to(now)
+    mock_main_coordinator.growspaces[GROWSPACE_ID].default_zone.irrigation_times = [
+        {"time": "09:00:00", "duration": 15}
+    ]
     coordinator = IrrigationCoordinator(
         mock_hass, mock_config_entry, GROWSPACE_ID, mock_main_coordinator
     )
 
-    # Fixture has irrigation_times: ["10:00:00", "20:00:00"]
-    result = coordinator.next_scheduled_cycle
-    # result should be a datetime ISO string or None
-    assert result is None or isinstance(result, str)
+    assert coordinator.next_scheduled_cycle == expected
+
+
+async def test_next_scheduled_cycle_selects_each_zones_next_local_slot(
+    mock_hass: MagicMock,
+    mock_config_entry: MagicMock,
+    mock_main_coordinator: MagicMock,
+    freezer: FrozenDateTimeFactory,
+) -> None:
+    """At 09:15 local, West has passed its 09:00 slot and East is still waiting."""
+    _orig_set_default_time_zone(ZoneInfo("Europe/Berlin"))
+    freezer.move_to("2026-06-15T07:15:00+00:00")
+    growspace = mock_main_coordinator.growspaces[GROWSPACE_ID]
+    growspace.default_zone.irrigation_times = [
+        {"time": "09:00:00", "duration": 15},
+        {"time": "14:15:00", "duration": 45},
+    ]
+    growspace.irrigation_zones.append(
+        IrrigationZone(
+            id="east", irrigation_times=[{"time": "10:30:00", "duration": 20}]
+        )
+    )
+    west = IrrigationCoordinator(
+        mock_hass, mock_config_entry, GROWSPACE_ID, mock_main_coordinator
+    )
+    east = IrrigationCoordinator(
+        mock_hass,
+        mock_config_entry,
+        GROWSPACE_ID,
+        mock_main_coordinator,
+        zone_id="east",
+        supply=west,
+    )
+
+    assert west.next_scheduled_cycle == "2026-06-15T12:15:00+00:00"
+    assert east.next_scheduled_cycle == "2026-06-15T08:30:00+00:00"
 
 
 # --- Dark Skip Tests ---
