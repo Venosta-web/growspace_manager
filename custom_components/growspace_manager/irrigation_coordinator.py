@@ -23,7 +23,7 @@ from homeassistant.helpers.event import (
     async_track_time_change,
     async_track_time_interval,
 )
-from homeassistant.util.dt import as_local, get_default_time_zone, utcnow
+from homeassistant.util.dt import as_local, as_utc, get_default_time_zone, utcnow
 
 if TYPE_CHECKING:
     from .coordinator import GrowspaceCoordinator
@@ -3400,11 +3400,11 @@ class IrrigationCoordinator(BaseIrrigationCoordinator):
     def next_scheduled_cycle(self) -> str | None:
         """Return the ISO datetime of the next upcoming scheduled irrigation cycle.
 
-        Scans the configured irrigation_times and returns the soonest future occurrence.
-        Returns None when no times are configured.
+        Match the local clock used by async_track_time_change, then report
+        the resulting instant in UTC like the other cycle timestamps.
         """
         soonest = next_occurrence(
             [dict(item) for item in self._zone.irrigation_times],
-            utcnow(),
+            as_local(utcnow()),
         )
-        return soonest.isoformat() if soonest else None
+        return as_utc(soonest).isoformat() if soonest else None
